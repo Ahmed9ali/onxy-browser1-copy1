@@ -1,5 +1,5 @@
 /*
- * Automation Scanner (v21 - Robust Field & Custom Dropdown Detection)
+ * Automation Scanner (v22 - Expanded Form/Control Detection & Safer Classification)
  * ------------------------------------------------------------
  * Fixes:
  *  - Huawei country selector incorrectly detected as Next/button
@@ -123,32 +123,46 @@
     "span"
   ].join(",");
 
+  // Include all user-operable form controls. File inputs are detected (but cannot be
+  // populated by page JavaScript because browsers intentionally protect local files).
   const FIELD_SELECTOR = [
-    "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=file])",
+    "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image])",
     "textarea",
     "select",
     "[role=combobox]",
     "[role=textbox]",
+    "[role=searchbox]",
+    "[role=spinbutton]",
+    "[role=slider]",
+    "[role=checkbox]",
+    "[role=radio]",
+    "[role=switch]",
     "[contenteditable=true]",
     '[contenteditable=""]',
-    ".dd",
-    ".ctl",
-    ".select-trigger",
-    "[data-dropdown]",
-    "[data-select]",
     "[data-type=fydeos_select]",
     ".choose_value",
     "#selectedCountry",
     ".hwid-selectedCountryName",
     "[id*='selectedCountry']",
     "[aria-haspopup=listbox]",
+    "[aria-expanded=true][aria-controls]",
     ".MuiSelect-select",
     ".ant-select-selector",
-    ".react-select__control"
+    ".react-select__control",
+    ".select2-selection",
+    ".choices__inner",
+    "[data-dropdown]",
+    "[data-select]",
+    ".dd",
+    ".ctl",
+    ".select-trigger"
   ].join(",");
 
+  // The recorder marks elements with registered pointer/click handlers in __ddgClicky.
+  // Include those and keyboard-focusable custom controls, but do not classify every
+  // arbitrary div as a button.
   const BUTTON_SELECTOR =
-    "button,a[role=button],input[type=submit],input[type=button],input[type=image],[role=button]:not(a),[onclick]";
+    "button,a[href],a[role=button],input[type=submit],input[type=button],input[type=image],[role=button],[role=menuitem],[onclick],[tabindex]:not([tabindex='-1'])";
 
   let refCounter = 0;
   const elToRef = new WeakMap();
@@ -254,7 +268,7 @@
       !el ||
       !el.isConnected ||
       el.tagName !== "INPUT" ||
-      !/^(checkbox|radio)$/i.test(el.type || "")
+      !/^(checkbox|radio|file)$/i.test(el.type || "")
     ) return false;
 
     try {
@@ -376,6 +390,9 @@
       attr(el, "inputmode"),
       attr(el, "data-testid"),
       attr(el, "data-name"),
+      attr(el, "data-field"),
+      attr(el, "data-label"),
+      attr(el, "aria-description"),
       attr(el, "data-type"),
       attr(el, "ht"),
       findLabel(el)
@@ -445,31 +462,38 @@
 
   function isFydeosYear(el) {
     if (!el) return false;
-
-    return (
+    const hint = combinedLabel(el);
+    // Do not treat every field inside a birth form as a year picker. Require a
+    // year-specific label/attribute, or the known FydeOS custom-select marker.
+    const yearHint = /\b(birth\s*year|year\s*of\s*birth|dob\s*year|yyyy|year)\b/i.test(hint);
+    return yearHint && (
       attr(el, "data-type") === "fydeos_select" ||
       el.matches(".choose_value") ||
-      /\b(year|birth)\b/i.test(combinedLabel(el))
+      /\b(birth\s*year|year\s*of\s*birth|dob\s*year|yyyy)\b/i.test(hint)
     );
   }
 
   function isCountryCode(el) {
     if (!el) return false;
-
     const role = attr(el, "role").toLowerCase();
-    const value = txt(el);
-
-    if (RX.countrycode.test(combinedLabel(el))) return true;
-
-    if (
-      role === "combobox" &&
-      /^\+\d{1,4}$/.test(value)
-    ) return true;
-
-    if (
-      el.matches("[data-dial-code],[data-phone-code],[data-country-code]")
-    ) return true;
-
+    const value = txt(el).replace(/\s+/g, "");
+    const hint = combinedLabel(el);
+    const tag = (el.tagName || "").toLowerCase();
+    const inputType = (el.type || "").toLowerCase();
+    if (tag === "input" && inputType === "tel" &&
+        !RX.countrycode.test([attr(el, "placeholder"), attr(el, "aria-label"), attr(el, "name"), el.id].join(" "))) {
+      return false;
+    }
+    if (RX.countrycode.test(hint)) return true;
+    if (el.matches("[data-dial-code],[data-phone-code],[data-country-code]")) return true;
+    // A bare +NN control is only a dial-code field when it is a control and is
+    // associated with a nearby telephone input or explicit country-code label.
+    if (/^\+\d{1,4}$/.test(value) && (
+      role === "combobox" ||
+      el.matches("button,[role=button],[tabindex]") ||
+      !!(el.closest("form,[class*=phone i],[class*=tel i]") &&
+        el.closest("form,[class*=phone i],[class*=tel i]").querySelector("input[type=tel],input[autocomplete^=tel]"))
+    )) return true;
     return false;
   }
 
@@ -492,6 +516,15 @@
     if (type === "password") return "password";
     if (type === "email") return "email";
     if (type === "tel") return "phone";
+    if (type === "url") return "website";
+    if (type === "file") return "text"; // detected as a file control; file bytes require a user-approved picker
+    if (type === "search") return "text";
+    if (type === "date" || type === "datetime-local") return "dob";
+    if (type === "checkbox" || type === "radio") {
+      const choiceLabel = combinedLabel(el);
+      if (RX.gender.test(choiceLabel)) return "gender";
+      return "termscheckbox";
+    }
 
     const c = combinedLabel(el);
 
@@ -527,8 +560,10 @@
     if (RX.username.test(c)) return "username";
     if (RX.zip.test(c)) return "zip";
     if (RX.city.test(c)) return "city";
-    if (RX.state.test(c)) return "state";
+    // "Country / Region" must be country, not state. Check it before the
+    // broader state/province/region expression.
     if (RX.country.test(c)) return "country";
+    if (RX.state.test(c)) return "state";
     if (RX.address.test(c)) return "address";
     if (RX.company.test(c)) return "company";
     if (RX.jobtitle.test(c)) return "jobtitle";
@@ -549,6 +584,7 @@
       role === "listbox" ||
       attr(el, "aria-haspopup") === "listbox" ||
       attr(el, "data-type") === "fydeos_select" ||
+      /^listbox$/i.test(attr(el, "aria-haspopup")) ||
       isHuaweiCountry(el) ||
       isCountryCode(el) ||
       el.matches(CUSTOM_SELECT_SELECTOR)
@@ -597,7 +633,7 @@
       }
 
       for (const el of nodeList) {
-        if (++visitedNodes >= 5000) break;
+        if (++visitedNodes >= 12000) break;
 
         if (el.shadowRoot && shadowDepth < CFG.MAX_SHADOW_DEPTH) {
           walk(el.shadowRoot, shadowDepth + 1, frameDepth);
@@ -641,12 +677,8 @@
           !el ||
           !el.isConnected ||
           (!isVisible(el) && !isVisuallyHiddenControl(el)) ||
-          isDisabled(el) ||
           seenFields.has(el)
         ) continue;
-
-        if (el.type === "search" || (el.closest && el.closest("[role=search]")))
-          continue;
 
         seenFields.add(el);
 
@@ -657,26 +689,77 @@
 
         let kind;
 
-        if (tag === "select") kind = "native";
-        else if (type === "date" || looksLike === "dob") kind = "date";
+        if (type === "file") kind = "file-upload";
+        else if (tag === "select") kind = "native-select";
+        else if (type === "date" || type === "datetime-local" || looksLike === "dob") kind = "date";
         else if (isCustomSelectTrigger(el)) kind = "custom-select";
         else kind = "native";
 
+        const role = attr(el, "role").toLowerCase();
+        const label = findLabel(el);
+        const form = el.form || (el.closest && el.closest("form"));
+        let optionCount = 0;
+        try {
+          if (tag === "select") optionCount = el.options ? el.options.length : 0;
+          else if (el.getAttribute("aria-controls")) {
+            const list = el.ownerDocument.getElementById(el.getAttribute("aria-controls"));
+            if (list) optionCount = list.querySelectorAll("[role=option],option,li").length;
+          }
+        } catch (_) {}
+        const controlType = type || (el.isContentEditable ? "contenteditable" :
+          role || (tag === "select" ? "select" : tag));
+        const isFile = type === "file";
         fields.push({
           index: fields.length,
           ref,
           tag,
           type,
+          controlType,
+          role,
           kind,
-          name: attr(el, "name") || findLabel(el) || el.id || "",
+          name: attr(el, "name") || label || el.id || attr(el, "aria-label") || "",
+          label,
+          placeholder: attr(el, "placeholder"),
+          ariaLabel: attr(el, "aria-label"),
+          autocomplete: attr(el, "autocomplete"),
+          inputMode: attr(el, "inputmode"),
           looksLike: looksLike || "text",
-          currentValue: el.value || txt(el) || "",
-          required: !!(el.required || attr(el, "aria-required") === "true")
+          currentValue: isFile ? "" : (el.value || txt(el) || ""),
+          required: !!(el.required || attr(el, "aria-required") === "true"),
+          disabled: isDisabled(el),
+          readOnly: !!el.readOnly || attr(el, "aria-readonly") === "true",
+          multiple: !!el.multiple || attr(el, "aria-multiselectable") === "true",
+          contentEditable: !!el.isContentEditable,
+          optionCount,
+          formId: form ? (form.id || "") : "",
+          formName: form ? (form.getAttribute("name") || "") : "",
+          min: attr(el, "min"),
+          max: attr(el, "max"),
+          step: attr(el, "step"),
+          maxLength: typeof el.maxLength === "number" && el.maxLength >= 0 ? el.maxLength : -1,
+          accept: isFile ? attr(el, "accept") : "",
+          detection: {
+            customSelect: isCustomSelectTrigger(el),
+            visuallyHidden: isVisuallyHiddenControl(el),
+            hasAccessibleLabel: !!(label || attr(el, "aria-label") || attr(el, "aria-labelledby")),
+            hasAutocomplete: !!attr(el, "autocomplete")
+          }
         });
       } catch (_) {}
     }
 
     const btnElements = collectAll(document, BUTTON_SELECTOR);
+    // The recorder's event-listener hook catches custom clickable div/span elements
+    // that have no semantic role, tabindex or inline onclick attribute.
+    try {
+      const clicky = g.__ddgClicky;
+      if (clicky && typeof clicky.has === "function") {
+        const all = collectAll(document, "*");
+        for (const candidate of all) {
+          if (clicky.has(candidate) && !btnElements.includes(candidate)) btnElements.push(candidate);
+        }
+      }
+    } catch (_) {}
     const seenButtons = new Set();
     const buttons = [];
 
@@ -694,13 +777,24 @@
         seenButtons.add(el);
 
         const label = (
+          attr(el, "aria-label") ||
+          attr(el, "title") ||
           txt(el) ||
           attr(el, "value") ||
-          attr(el, "aria-label") ||
+          findLabel(el) ||
           ""
         ).trim();
 
         let score = 0;
+        const role = attr(el, "role").toLowerCase();
+        const tagName = (el.tagName || "").toLowerCase();
+        if (role === "button" || role === "menuitem") score += 15;
+        if (tagName === "a" && el.hasAttribute("href")) score += 5;
+        try {
+          const view = el.ownerDocument.defaultView;
+          if (view && view.getComputedStyle(el).cursor === "pointer") score += 5;
+        } catch (_) {}
+        try { if (g.__ddgClicky && g.__ddgClicky.has(el)) score += 15; } catch (_) {}
 
         if ((el.type || "").toLowerCase() === "submit") score += 50;
         if (el.tagName.toLowerCase() === "button") score += 10;
@@ -718,6 +812,20 @@
     buttons.sort((a, b) => b.score - a.score);
 
     const bestBtn = buttons[0] || null;
+    const links = [];
+    const seenLinks = new Set();
+    for (const el of collectAll(document, "a[href],[role=link]")) {
+      try {
+        if (!el.isConnected || !isVisible(el) || seenLinks.has(el)) continue;
+        seenLinks.add(el);
+        links.push({
+          ref: getRef(el),
+          label: (attr(el, "aria-label") || attr(el, "title") || txt(el)).slice(0, 120),
+          href: attr(el, "href") || "",
+          target: attr(el, "target") || ""
+        });
+      } catch (_) {}
+    }
 
     sendToBridge(fields);
 
@@ -726,7 +834,7 @@
       title: document.title || "",
       fields,
       buttons,
-      links: [],
+      links,
       actionButtonRef: bestBtn ? bestBtn.ref : "",
       actionButtonName: bestBtn ? bestBtn.label : "",
       captchaDetected: false,
@@ -734,7 +842,14 @@
       cookieBannerPresent: false,
       scanMeta: {
         sameOriginFramesIncluded: true,
-        openShadowRootsIncluded: true
+        openShadowRootsIncluded: true,
+        closedShadowRootsAccessible: false,
+        crossOriginFramesAccessible: false,
+        scannedControlCount: fields.length,
+        scannedActionCount: buttons.length,
+        scannedLinkCount: links.length,
+        disabledControlsIncluded: true,
+        searchFieldsIncluded: true
       },
       errorMessages: []
     };
@@ -852,14 +967,30 @@
 
     if (chosen) return chosen;
 
-    // Country calling-code matching: +91, 91, India (+91).
+    // Country calling-code matching: compare the actual dial-code token, not
+    // substring matches (+91 must not accidentally match +919 or +191).
     if (type === "countrycode") {
-      chosen = candidates.find(el => {
-        const combined = getOptionText(el);
-        const optionCode = normalizeCode(combined);
-        return wantedCode && optionCode.includes(wantedCode);
-      });
-
+      const wantedDigits = wantedCode.replace(/^\+/, "");
+      const dialCode = el => {
+        const explicit = [
+          attr(el, "data-dial-code"), attr(el, "data-phone-code"),
+          attr(el, "data-country-code"), attr(el, "data-code")
+        ].find(Boolean);
+        if (explicit) return normalizeCode(explicit).replace(/^\+/, "");
+        const source = getOptionText(el);
+        const matches = source.match(/\+\s*\d{1,4}\b/g);
+        if (matches && matches.length === 1) return normalizeCode(matches[0]).replace(/^\+/, "");
+        const only = source.match(/^\s*(\d{1,4})\s*$/);
+        if (only) return only[1];
+        const nums = source.match(/\d+/g) || [];
+        return nums.length === 1 && nums[0].length <= 4 ? nums[0] : "";
+      };
+      if (wantedDigits) {
+        chosen = candidates.find(el => dialCode(el) === wantedDigits);
+        if (chosen) return chosen;
+      }
+      // A country name may be supplied instead of a numeric calling code.
+      chosen = candidates.find(el => normalizeText(getOptionText(el)) === wanted);
       if (chosen) return chosen;
     }
 

@@ -1106,6 +1106,11 @@ object AutomationEngine {
                 val fillArray = JSONArray()
                 for (i in 0 until fieldsArr.length()) {
                     val f = fieldsArr.getJSONObject(i)
+                    // Android/browser file pickers require an explicit user-approved
+                    // chooser result; never try to write a local path into input[type=file].
+                    if (f.optString("type").equals("file", ignoreCase = true) ||
+                        f.optString("kind") == "file-upload" ||
+                        f.optBoolean("disabled", false)) continue
                     val looksLike = f.optString("looksLike")
                     val matched = when {
                         looksLike == "termsCheckbox" -> "true"
