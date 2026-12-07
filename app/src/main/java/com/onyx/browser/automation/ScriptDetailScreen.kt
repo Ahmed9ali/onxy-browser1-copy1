@@ -55,6 +55,7 @@ fun ScriptDetailScreen(
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
     var headless by remember(scriptId) { mutableStateOf(originalScript.headless) }
+    var tempEmail by remember(scriptId) { mutableStateOf(originalScript.tempEmail) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -62,6 +63,7 @@ fun ScriptDetailScreen(
     var stepToEdit by remember { mutableStateOf<RecordedStep?>(null) }
     var showWaitDialog by remember { mutableStateOf(false) }
     var waitInput by remember { mutableStateOf("2") }
+    var waitEditId by remember { mutableStateOf<String?>(null) }   // set while an existing wait step is being edited
     // Loop dialog (add / edit)
     var showLoopDialog by remember { mutableStateOf(false) }
     var loopEditId by remember { mutableStateOf<String?>(null) }
@@ -318,6 +320,13 @@ fun ScriptDetailScreen(
                 checked = headless,
                 onCheckedChange = { headless = it },
             )
+            Spacer(Modifier.height(8.dp))
+            DdgSwitchRow(
+                title = "Temporary e-mail (Mail.tm)",
+                subtitle = "For sites you own or are allowed to test. Every run gets its own disposable inbox: e-mail boxes are filled with its address and boxes of type \"otp\" with the code from the message. The inbox is deleted when the run ends.",
+                checked = tempEmail,
+                onCheckedChange = { tempEmail = it },
+            )
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -509,6 +518,7 @@ fun ScriptDetailScreen(
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
                         headless = headless,
+                        tempEmail = tempEmail,
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
@@ -538,20 +548,27 @@ fun ScriptDetailScreen(
             title = "Wait Time (seconds)",
             value = waitInput,
             onValueChange = { waitInput = it.filter { c -> c.isDigit() }.take(3) },
-            confirmLabel = "Add",
+            confirmLabel = if (waitEditId != null) "Save" else "Add",
             cancelLabel = "Cancel",
             onConfirm = {
                 val secs = (waitInput.toLongOrNull() ?: 2L).coerceIn(1L, 300L)
-                steps = steps + RecordedStep(
-                    sequenceIndex = steps.size + 1,
-                    kind = StepKind.Wait,
-                    waitMs = secs * 1000,
-                    displayLabel = "Wait ${secs}s",
-                )
+                val editId = waitEditId
+                steps = if (editId != null) {
+                    // change the time of the wait step that was tapped; its position and id stay the same
+                    steps.map { if (it.id == editId) it.copy(waitMs = secs * 1000, displayLabel = "Wait ${secs}s") else it }
+                } else {
+                    steps + RecordedStep(
+                        sequenceIndex = steps.size + 1,
+                        kind = StepKind.Wait,
+                        waitMs = secs * 1000,
+                        displayLabel = "Wait ${secs}s",
+                    )
+                }
+                waitEditId = null
                 showWaitDialog = false
                 showAddStepDialog = false
             },
-            onDismiss = { showWaitDialog = false },
+            onDismiss = { waitEditId = null; showWaitDialog = false },
         )
     }
 
@@ -808,6 +825,18 @@ fun ScriptDetailScreen(
                                 loopTimesIn = step.loopTimes.toString()
                                 stepToEdit = null
                                 showLoopDialog = true
+                            },
+                        )
+                    }
+                    if (step.kind == StepKind.Wait) {
+                        Spacer(Modifier.height(16.dp))
+                        DdgPrimaryButton(
+                            text = "Change wait time",
+                            onClick = {
+                                waitEditId = step.id
+                                waitInput = (step.waitMs / 1000).coerceIn(1L, 300L).toString()
+                                stepToEdit = null
+                                showWaitDialog = true
                             },
                         )
                     }

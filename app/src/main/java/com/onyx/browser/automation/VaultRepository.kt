@@ -289,6 +289,27 @@ object VaultRepository {
         save()
     }
 
+    /**
+     * Puts [extraCopies] more unused copies of one entry right behind it (same field type and value), so a value such as "+60"
+     * or a country name is used by several runs in a row. The copies are ordinary entries: each run uses up one of them.
+     * Capped at 200 copies per call. Returns how many were added.
+     */
+    fun repeatEntry(groupName: String, index: Int, extraCopies: Int): Int {
+        val n = extraCopies.coerceIn(0, 200)
+        if (n == 0) return 0
+        var added = 0
+        groups.value = groups.value.map { g ->
+            if (g.name != groupName || index !in g.entries.indices) return@map g
+            val source = g.entries[index]
+            val updated = g.entries.toMutableList()
+            repeat(n) { updated.add(index + 1, VaultEntry(fieldType = source.fieldType, value = source.value, used = false)) }
+            added = n
+            g.copy(entries = updated)
+        }
+        if (added > 0) save()
+        return added
+    }
+
     fun deleteEntry(groupName: String, index: Int) {
         groups.value = groups.value.map { g ->
             if (g.name != groupName) return@map g

@@ -39,6 +39,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.onyx.browser.automation.email.EmailProviderException
+import com.onyx.browser.automation.email.EmailVerificationHandler
+import com.onyx.browser.automation.email.MailTmProvider
+import com.onyx.browser.automation.email.OtpResult
+import com.onyx.browser.automation.email.VerificationDomainAllowlist
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -464,6 +469,7 @@ object AutomationEngine {
         Log.d(TAG, "stopAutomation")
         automationJob?.cancel()
         removeExecutorScript()
+        scope.launch { closeMail() }
         fireDialogContinuation?.cancel()
         fireDialogContinuation = null
         currentConfig = null
@@ -765,6 +771,52 @@ object AutomationEngine {
         }
     }
 
+    // ------------------------------------------------------------------ optional temporary e-mail (per script, per cycle)
+    // One inbox per cycle; it belongs to this run only and is deleted when the cycle starts over, the run ends or is stopped.
+    private var mailHandler: EmailVerificationHandler? = null
+
+    private sealed class MailValue {
+        class Value(val text: String) : MailValue()
+        class Failure(val message: String) : MailValue()
+    }
+
+    private suspend fun closeMail() {
+        val h = mailHandler ?: return
+        mailHandler = null
+        try { h.close() } catch (_: Exception) { }
+    }
+
+    /** "email" -> address of this cycle's test inbox (created on first use); "otp" -> the code from the message that arrived there. */
+    private suspend fun tempMailValue(base: String): MailValue {
+        val handler = mailHandler ?: EmailVerificationHandler(
+            provider = MailTmProvider(),
+            allowlist = VerificationDomainAllowlist(emptyList()),   // links are not opened by the engine yet: nothing is allowed
+            log = { Log.d(TAG, "[mail] $it") },
+        ).also { mailHandler = it }
+        return try {
+            if (base == "email") {
+                MailValue.Value(handler.address ?: handler.createInbox())
+            } else {
+                updateStatus("Waiting for the verification e-mail (${handler.providerName})...")
+                val msg = handler.awaitMessage()
+                when (val otp = handler.extractOtp(msg)) {
+                    is OtpResult.Found -> MailValue.Value(otp.code)
+                    is OtpResult.Ambiguous -> MailValue.Failure(
+                        "The e-mail has several possible codes (${otp.candidates.joinToString(", ")}) and none is marked as the verification code, so none was entered.",
+                    )
+                    OtpResult.None -> MailValue.Failure("The e-mail \"${msg.subject.take(50)}\" arrived but contains no one-time code.")
+                }
+            }
+        } catch (e: EmailProviderException) {
+            MailValue.Failure("Temporary e-mail (${handler.providerName}): ${e.message}")
+        } catch (e: IllegalStateException) {
+            MailValue.Failure("Temporary e-mail: ${e.message}. An \"otp\" box needs an e-mail box earlier in the script.")
+        }
+    }
+
+    /** Real taps on one option of a custom list before the step is reported as failed. */
+    private const val MAX_OPTION_TAPS = 3
+
     private suspend fun runFieldStep(webView: WebView, step: RecordedStep, value: String, humanize: Boolean): JSONObject {
         val host = frameHostOf(step)
         var verifyHost = host
@@ -820,13 +872,35 @@ object AutomationEngine {
         // 2) The page ignored dispatched clicks on the option: tap it for real, then check that the field changed.
         val nativeInfo = res.optJSONObject("native")
         if (!res.optBoolean("ok", false) && nativeInfo != null && res.optString("stage") != "open" && res.optString("stage") != "wheel" && res.optString("stage") != "scroll") {
-            if (nativeTap(webView, nativeInfo)) {
+            val firstErr = res.optString("err")
+            var tapInfo: JSONObject = nativeInfo
+            var attempt = 0
+            while (true) {
+                attempt++
+                if (!nativeTap(webView, tapInfo)) {
+                    res = JSONObject().put("ok", false).put("err", "option is outside the visible screen, could not tap it. $firstErr")
+                    break
+                }
                 delay(500)
                 val verdict = execStep(webView, "verify", JSONObject(), verifyHost)
-                res = if (verdict.optBoolean("ok", false)) verdict
-                else JSONObject().put("ok", false).put("err", verdict.optString("err").ifBlank { res.optString("err") })
-            } else {
-                res = JSONObject().put("ok", false).put("err", "option is outside the visible screen, could not tap it. " + res.optString("err"))
+                if (verdict.optBoolean("ok", false)) { res = verdict; break }
+                val why = verdict.optString("err").ifBlank { firstErr }
+                if (attempt >= MAX_OPTION_TAPS) {
+                    res = JSONObject().put("ok", false).put("err", "$why (after $attempt real taps; each was followed by a check that the field changed)")
+                    break
+                }
+                // The field did not change, so the tap missed: the list was probably still sliding in or had moved.
+                // Look the row up again and tap its CURRENT position (bounded: at most MAX_OPTION_TAPS real taps).
+                delay(400)
+                val again = execStep(webView, "fill", fillParams(step, value, humanize, skipOpen = true), verifyHost)
+                if (again.optBoolean("ok", false)) { res = again; break }
+                val next = again.optJSONObject("native")
+                if (next == null || again.optString("stage") == "wheel" || again.optString("stage") == "scroll") {
+                    res = JSONObject().put("ok", false).put("err", "$why. The list could not be read again for a second try: ${again.optString("err")}")
+                    break
+                }
+                Log.d(TAG, "option tap $attempt did not change the field ($why): tapping its new position")
+                tapInfo = next
             }
         }
         return res
@@ -849,6 +923,7 @@ object AutomationEngine {
         Log.d(TAG, "runScriptExecution: script=${script.name}, steps=${script.steps.size}, target=${config.targetRepeatCount}, navigateFirstCycle=$navigateFirstCycle")
 
         while (completed < config.targetRepeatCount && scope.isActive) {
+            closeMail()   // the previous cycle's test inbox (if any) is deleted before the next one starts
             recentFilled.clear()
             filledByBase.clear()
             generatedDob = null
@@ -945,12 +1020,22 @@ object AutomationEngine {
                         // a "choice" / "text" box that is really a day / month / year of birth gets that type for this run
                         val fstep = inferDobPartStep(step)
                         val fslot = if (fstep !== step) "" else slotOf[stepIdx]
-                        val valToFill = mirrored ?: resolveFieldValue(fstep, activeProfile, defaultProfile, fslot)
-                        updateStatus("Filling ${step.displayLabel}" + (if (fslot.isNotBlank()) " [$fslot]" else "") + "...")
+                        // optional test inbox: the script's e-mail box gets its address, an "otp" box the code from its message
+                        val mailBase = VaultRepository.splitOrdinal(fstep.fieldType.lowercase()).first
+                        var mailError = ""
+                        val mailValue: String? = if (script.tempEmail && mirrored == null && step.customValue.isBlank() && (mailBase == "email" || mailBase == "otp")) {
+                            when (val mv = tempMailValue(mailBase)) {
+                                is MailValue.Value -> mv.text
+                                is MailValue.Failure -> { mailError = mv.message; null }
+                            }
+                        } else null
+                        val valToFill = mirrored ?: mailValue ?: resolveFieldValue(fstep, activeProfile, defaultProfile, fslot)
+                        updateStatus("Filling ${step.displayLabel}" + (if (fslot.isNotBlank()) " [$fslot]" else "") + (if (mailValue != null) " (Mail.tm test inbox)" else "") + "...")
                         Log.d(TAG, "field step ${stepIdx + 1}: type=${fstep.fieldType} slot=$fslot value=$valToFill")
                         if (config.humanize) delay(Random.nextLong(500, 3000))
 
-                        val res = runFieldStep(webView, fstep, valToFill, config.humanize)
+                        val res = if (mailError.isNotEmpty()) JSONObject().put("ok", false).put("err", mailError)
+                        else runFieldStep(webView, fstep, valToFill, config.humanize)
                         val ok = res.optBoolean("ok", false)
                         if (!ok) {
                             lastError = res.optString("err").ifBlank { "no result from page (timeout)" }
@@ -1160,6 +1245,7 @@ object AutomationEngine {
             delay(500)
         }
 
+        closeMail()
         updateState(AutomationState.COMPLETED)
         updateStatus("Finished $completed / ${config.targetRepeatCount}")
         removeExecutorScript()
