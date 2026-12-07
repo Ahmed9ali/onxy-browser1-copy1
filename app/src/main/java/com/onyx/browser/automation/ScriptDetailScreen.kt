@@ -54,6 +54,7 @@ fun ScriptDetailScreen(
     var selectedGroups by remember(scriptId) { mutableStateOf(originalScript.groupNames.toSet()) }
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
+    var headless by remember(scriptId) { mutableStateOf(originalScript.headless) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -310,6 +311,13 @@ fun ScriptDetailScreen(
                 checked = humanize,
                 onCheckedChange = { humanize = it },
             )
+            Spacer(Modifier.height(8.dp))
+            DdgSwitchRow(
+                title = "Headless Mode",
+                subtitle = "Run this script without a visible tab. Recording always stays visible. Saved per script; the hidden execution host is not wired yet, so runs are still visible for now.",
+                checked = headless,
+                onCheckedChange = { headless = it },
+            )
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -500,6 +508,7 @@ fun ScriptDetailScreen(
                         groupNames = selectedGroups.toList(),
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
+                        headless = headless,
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
@@ -629,7 +638,7 @@ fun ScriptDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             ActionCard(
-                                title = "Clear Tab Data",
+                                title = "Clear Site Data (new user)",
                                 icon = "🧹",
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -638,19 +647,6 @@ fun ScriptDetailScreen(
                                     kind = StepKind.DeleteCookies,
                                     fieldType = "delete_tab",
                                     displayLabel = "Delete Tab Data",
-                                )
-                                showAddStepDialog = false
-                            }
-                            ActionCard(
-                                title = "Clear All Data",
-                                icon = "🔥",
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                steps = steps + RecordedStep(
-                                    sequenceIndex = steps.size + 1,
-                                    kind = StepKind.DeleteCookies,
-                                    fieldType = "delete_all",
-                                    displayLabel = "Delete All Data",
                                 )
                                 showAddStepDialog = false
                             }

@@ -45,14 +45,23 @@
     return String(el && (el.innerText || el.textContent || el.value) || "").replace(/\s+/g, " ").trim();
   }
   // lower-case, accents removed, zero-width characters removed, whitespace collapsed
+  // Full-width (＋８６), Arabic-Indic (٩١) and Persian (۹۱) digits and the full-width plus become ASCII, so a dial code written
+  // that way in a list is still found by "+86" / "91".
+  function normDigits(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\uFF10-\uFF19]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48); })
+      .replace(/[\u0660-\u0669]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x0660 + 48); })
+      .replace(/[\u06F0-\u06F9]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x06F0 + 48); })
+      .replace(/\uFF0B/g, "+");
+  }
   function canon(s) {
-    var t = String(s == null ? "" : s);
+    var t = normDigits(s == null ? "" : s);
     try { t = t.normalize("NFKD"); } catch (_) {}
     return t.replace(/[̀-ͯ​-‏⁠﻿]/g, "").toLowerCase().replace(/[\s ]+/g, " ").trim();
   }
   // Digits of an option label that can be a dial code: "+853", "中国澳门 853", "India (+91)". More than 2 numbers means
   // the element is a container of many rows, never a single option.
-  function numbersOf(s) { return String(s || "").match(/\d+/g) || []; }
+  function numbersOf(s) { return normDigits(s).match(/\d+/g) || []; }
   function codeOf(s) { var m = numbersOf(s); return m.length && m.length <= 2 ? m[m.length - 1] : ""; }
 
   function visible(el) {
@@ -78,6 +87,43 @@
   function dispatch(el, type) {
     var w = el.ownerDocument.defaultView;
     el.dispatchEvent(new w.Event(type, { bubbles: true, composed: true }));
+  }
+
+  // Writes .value through the native setter that belongs to the element's OWN window and OWN interface (input / textarea /
+  // select). Calling a setter taken from another window or another interface throws "Illegal invocation"; this never does:
+  // it tries the matching native setter, then a plain assignment, and reports whether the write was possible at all.
+  function nativeValueSet(el, v) {
+    var w = null;
+    try { w = el.ownerDocument && el.ownerDocument.defaultView; } catch (_) {}
+    var tag = lower(el && el.tagName), ctor = null;
+    if (w) ctor = tag === "textarea" ? w.HTMLTextAreaElement : tag === "select" ? w.HTMLSelectElement : tag === "input" ? w.HTMLInputElement : null;
+    var d = null;
+    try { d = ctor && ctor.prototype ? Object.getOwnPropertyDescriptor(ctor.prototype, "value") : null; } catch (_) {}
+    if (d && d.set) { try { d.set.call(el, v); return true; } catch (_) {} }
+    try { el.value = v; return true; } catch (_) { return false; }
+  }
+
+  // A readable description of a thrown error: what failed, on which element, and whether it looks like a cross-frame / stale node.
+  function describeError(e, el, what) {
+    var msg = String((e && e.message) || e);
+    var hint = /illegal invocation/i.test(msg) ? " - a DOM method was called on an object of the wrong type or from another frame" : "";
+    var info = "";
+    try {
+      if (el) {
+        info = " [element <" + lower(el.tagName) + ">" + (el.id ? "#" + el.id : "") +
+          ", " + (el.constructor && el.constructor.name || "unknown constructor") +
+          (el.isConnected ? "" : ", no longer attached to the page (stale)") +
+          (el.ownerDocument && el.ownerDocument.defaultView !== window ? ", belongs to another frame" : "") + "]";
+      }
+    } catch (_) {}
+    return what + " error: " + msg + hint + info;
+  }
+
+  // The same message in all places, so it says what is missing instead of only that something is.
+  function noData(p) {
+    return "no data value available for this field: " + p.fieldType +
+      " (the step carries no value and the selected data group has no matching entry" +
+      (/^dob/.test(p.fieldType || "") ? "; a date of birth value is needed in My Data or the script's default group" : "") + ")";
   }
 
   // ------------------------------------------------------------------ synthetic click
@@ -372,6 +418,122 @@
     return null;
   }
 
+  // ------------------------------------------------------------------ country names in any language
+  // "Turkey" = "Türkiye" = "Turquie" = "Турция"; "USA" = "United States" = "Estados Unidos". The browser itself knows every
+  // country's name in every language (Intl.DisplayNames): build a name -> ISO code index once and compare CODES, not spellings.
+  var CTRY_EXTRA = {
+    "usa": "US", "us": "US", "u s a": "US", "u s": "US", "america": "US", "united states of america": "US", "united states": "US",
+    "uk": "GB", "u k": "GB", "great britain": "GB", "britain": "GB", "england": "GB", "united kingdom": "GB",
+    "uae": "AE", "emirates": "AE", "korea": "KR", "south korea": "KR", "republic of korea": "KR", "korea republic of": "KR",
+    "north korea": "KP", "russia": "RU", "russian federation": "RU", "czech republic": "CZ", "czechia": "CZ",
+    "ivory coast": "CI", "cote d ivoire": "CI", "burma": "MM", "myanmar": "MM", "swaziland": "SZ", "eswatini": "SZ",
+    "macedonia": "MK", "north macedonia": "MK", "vietnam": "VN", "viet nam": "VN", "turkey": "TR", "turkiye": "TR",
+    "holland": "NL", "netherlands": "NL", "macau": "MO", "macao": "MO", "palestine": "PS", "taiwan": "TW", "iran": "IR",
+    "syria": "SY", "laos": "LA", "moldova": "MD", "tanzania": "TZ", "bolivia": "BO", "venezuela": "VE", "brunei": "BN",
+    "cape verde": "CV", "east timor": "TL", "timor leste": "TL", "vatican": "VA", "vatican city": "VA", "hong kong": "HK",
+    "drc": "CD", "dr congo": "CD", "democratic republic of the congo": "CD", "republic of the congo": "CG", "congo brazzaville": "CG",
+    "falkland islands": "FK", "micronesia": "FM", "saint kitts and nevis": "KN", "st kitts and nevis": "KN", "ireland": "IE",
+    "bosnia": "BA", "bosnia and herzegovina": "BA", "trinidad": "TT", "uk and northern ireland": "GB", "brasil": "BR", "deutschland": "DE",
+    "espana": "ES", "italia": "IT", "nederland": "NL", "osterreich": "AT", "schweiz": "CH", "suisse": "CH", "svizzera": "CH"
+  };
+  function cnorm(s) {
+    s = String(s || "");
+    try { s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); } catch (_) {}
+    s = s.toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+    return s;
+  }
+  function regionIndex() {
+    if (g.__ddgRegionIdx) return g.__ddgRegionIdx;
+    var idx = {}, locs = [], seen = {};
+    function addLoc(l) { if (l && !seen[l]) { seen[l] = 1; locs.push(l); } }
+    addLoc("en");
+    try { addLoc(document.documentElement.lang); } catch (_) {}
+    try { (navigator.languages || []).forEach(addLoc); } catch (_) {}
+    ["es", "fr", "de", "it", "pt", "ru", "tr", "ar", "zh", "ja", "ko", "hi", "id", "nl", "pl", "vi", "th", "uk", "fa", "he", "sv", "cs", "el", "ro", "hu", "ms", "bn", "ur"].forEach(addLoc);
+    var A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    locs.forEach(function (loc) {
+      var dn = null;
+      try { dn = new Intl.DisplayNames([loc], { type: "region", fallback: "none" }); } catch (_) { return; }
+      for (var i = 0; i < 26; i++) for (var j = 0; j < 26; j++) {
+        var code = A.charAt(i) + A.charAt(j), nm;
+        try { nm = dn.of(code); } catch (_) { nm = null; }
+        if (!nm || nm === code) continue;
+        var k = cnorm(nm); if (k && !idx[k]) idx[k] = code;
+        idx["#" + code] = 1;
+      }
+    });
+    Object.keys(CTRY_EXTRA).forEach(function (k) { idx[k] = CTRY_EXTRA[k]; });
+    g.__ddgRegionIdx = idx;
+    return idx;
+  }
+  var _ctryCache = {};
+  // ISO code of a country written in any language ("" when the text is not a country name)
+  function countryOf(txt) {
+    var raw = String(txt || "");
+    if (_ctryCache.hasOwnProperty(raw)) return _ctryCache[raw];
+    var idx = regionIndex(), out = "";
+    var flagless = raw.replace(/[\uD83C][\uDDE6-\uDDFF]/g, " ");
+    var vars = [flagless, flagless.replace(/\([^)]*\)/g, " "), flagless.replace(/\+\s*\d+/g, " ")];
+    var m = flagless.match(/\(([^)]+)\)/g); if (m) m.forEach(function (x) { vars.push(x.slice(1, -1)); });
+    vars.push(flagless.replace(/\([^)]*\)/g, " ").replace(/\+\s*\d+/g, " "));
+    flagless.split(/\s[-\u2013\u2014\/|]\s/).forEach(function (x) { vars.push(x); });
+    for (var i = 0; i < vars.length && !out; i++) {
+      var k = cnorm(vars[i]); if (!k) continue;
+      if (idx[k]) out = idx[k];
+      else if (/^[a-z]{2}$/.test(k) && idx["#" + k.toUpperCase()]) out = k.toUpperCase();
+    }
+    _ctryCache[raw] = out;
+    return out;
+  }
+  function sameCountry(a, b) { var x = countryOf(a); return !!x && x === countryOf(b); }
+
+  // ------------------------------------------------------------------ currencies
+  // A currency can be written as a code (USD), a name in any language (US Dollar, Dólar estadounidense) or a symbol (€).
+  // currencyOf() returns the ISO 4217 code of a SHORT label, or "" when the text names none, names several (a container
+  // holding the whole list) or only gives an ambiguous symbol ($ is a dozen currencies).
+  var CUR_FALLBACK = "USD EUR GBP JPY CNY INR AUD CAD CHF HKD SGD NZD SEK NOK DKK KRW MXN BRL RUB ZAR TRY AED SAR PLN THB IDR MYR PHP CZK HUF ILS CLP COP PEN ARS EGP NGN KES PKR BDT VND UAH RON BGN HRK ISK TWD QAR KWD".split(" ");
+  function curIndex() {
+    if (g.__ddgCurIdx) return g.__ddgCurIdx;
+    var codes = CUR_FALLBACK.slice();
+    try { if (Intl.supportedValuesOf) codes = Intl.supportedValuesOf("currency"); } catch (_) {}
+    var byName = {}, codeSet = {}, symbolOwners = {}, locs = ["en"];
+    try { var dl = document.documentElement.lang; if (dl && locs.indexOf(dl) < 0) locs.push(dl); } catch (_) {}
+    try { (navigator.languages || []).forEach(function (l) { if (locs.indexOf(l) < 0) locs.push(l); }); } catch (_) {}
+    codes.forEach(function (c) { codeSet[c] = 1; });
+    locs.forEach(function (loc) {
+      var dn = null;
+      try { dn = new Intl.DisplayNames([loc], { type: "currency", fallback: "none" }); } catch (_) { return; }
+      codes.forEach(function (c) {
+        var nm = null; try { nm = dn.of(c); } catch (_) {}
+        var k = nm && cnorm(nm); if (k && !byName[k]) byName[k] = c;
+      });
+    });
+    codes.forEach(function (c) {
+      try {
+        var parts = new Intl.NumberFormat("en", { style: "currency", currency: c, currencyDisplay: "narrowSymbol" }).formatToParts(1);
+        parts.forEach(function (pt) { if (pt.type === "currency" && pt.value !== c) (symbolOwners[pt.value] = symbolOwners[pt.value] || []).push(c); });
+      } catch (_) {}
+    });
+    g.__ddgCurIdx = { byName: byName, codeSet: codeSet, symbolOwners: symbolOwners };
+    return g.__ddgCurIdx;
+  }
+  function currencyOf(txt) {
+    var raw = String(txt == null ? "" : txt).replace(/\s+/g, " ").trim();
+    if (!raw || raw.length > 60) return "";
+    var ix = curIndex(), found = {}, n = 0, m, re = /(^|[^A-Za-z])([A-Z]{3})(?![A-Za-z])/g;
+    if (/^[A-Za-z]{3}$/.test(raw) && ix.codeSet[raw.toUpperCase()]) return raw.toUpperCase();   // "usd"
+    while ((m = re.exec(raw))) if (ix.codeSet[m[2]] && !found[m[2]]) { found[m[2]] = 1; n++; }
+    if (n === 1) return Object.keys(found)[0];
+    if (n > 1) return "";                                      // several codes: a list, not one row
+    var vars = [raw, raw.replace(/\([^)]*\)/g, " "), raw.replace(/[\p{Sc}]/gu, " ")];
+    var par = raw.match(/\(([^)]+)\)/g); if (par) par.forEach(function (x) { vars.push(x.slice(1, -1)); });
+    raw.split(/\s[-\u2013\u2014\/|]\s/).forEach(function (x) { vars.push(x); });
+    for (var i = 0; i < vars.length; i++) { var k = cnorm(vars[i]); if (k && ix.byName[k]) return ix.byName[k]; }
+    var sym = raw.replace(/\s+/g, ""), own = ix.symbolOwners[sym];
+    return own && own.length === 1 ? own[0] : "";
+  }
+  function sameCurrency(a, b) { var x = currencyOf(a); return !!x && x === currencyOf(b); }
+
   // ------------------------------------------------------------------ comparing what the page shows with what we wanted
   // For masked inputs: "(987) 654-3210" is the same number as "9876543210".
   function sameEntered(actual, wanted) {
@@ -386,6 +548,8 @@
     if (!c || !w) return false;
     if (p.fieldType === "countrycode") { var wd = w.replace(/\D/g, ""); return !!wd && (codeOf(c) === wd || numbersOf(c).indexOf(wd) >= 0 && numbersOf(c).length <= 2); }
     if (c === w) return true;
+    if (p.fieldType === "country" && sameCountry(cur, p.wanted)) return true;
+    if (p.fieldType === "currency" && sameCurrency(cur, p.wanted)) return true;
     return !!loose && (c.indexOf(w) >= 0 || (c.length >= 3 && w.indexOf(c) >= 0));
   }
 
@@ -435,9 +599,13 @@
     }
     if (!target) return -1;
     var wd = target.replace(/\D/g, "");
+    var wcc = (p.fieldType === "country" || (p.fieldType === "countrycode" && !wd)) ? countryOf(p.wanted) : "";
+    var wcu = p.fieldType === "currency" ? currencyOf(p.wanted) : "";
     for (var i = 0; i < strs.length; i++) {
       var s = strs[i], t = -1;
       if (s === target) t = 0;
+      else if (wcu && currencyOf(s) === wcu) t = 1;
+      else if (wcc && countryOf(s) === wcc) t = 1;
       else if (p.fieldType === "countrycode" && wd && codeOf(s) === wd) t = 1;
       else if (s.indexOf(target) === 0) t = 1;
       else if (s.indexOf(target) >= 0) t = 2;
@@ -493,22 +661,42 @@
   // ------------------------------------------------------------------ custom dropdowns (div / li / span lists)
   var OPT_SEL = "[role=option],[role=menuitem],li,button,[data-value],[data-country],.dropdown-item,.country-item,.year-item,.MuiMenuItem-root,.ant-select-item-option,.hwid-country-item,.hwid-country-list li,div,span,a,p";
 
+  // What a row is called: its text, else its accessible name (aria-label / title / data-name / the alt of a flag image).
+  function optLabel(el) {
+    var t = text(el);
+    if (t) return t;
+    try {
+      var a = el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("data-name") || el.getAttribute("data-country-name") || "";
+      if (a) return String(a).replace(/\s+/g, " ").trim();
+      var im = el.querySelector && el.querySelector("img[alt]");
+      if (im && im.getAttribute("alt")) return String(im.getAttribute("alt")).replace(/\s+/g, " ").trim();
+    } catch (_) {}
+    return "";
+  }
   function findOptions() {
     return deepAll(OPT_SEL).filter(function (o) {
       if (!visible(o)) return false;
-      var t = text(o);
+      var t = optLabel(o);
       return t.length > 0 && t.length <= 80;
     });
   }
   // 0 exact, 1 exact dial code, 2 partial; -1 no match
   function optionTier(el, p) {
-    var label = canon(text(el));
+    var label = canon(optLabel(el));
     var val = canon(el.getAttribute("data-value") || el.getAttribute("data-country") || el.getAttribute("value") || "");
     var target = canon(p.wanted);
     var dp = datePart(p);
     if (dp) return (datePartMatches(label, dp) || (val && datePartMatches(val, dp))) ? 0 : -1;
     if (!target) return -1;
     if (label === target || val === target) return 0;
+    if (p.fieldType === "currency") {
+      var wcu = currencyOf(p.wanted);
+      if (wcu && (currencyOf(optLabel(el)) === wcu || (val && currencyOf(val) === wcu))) return 1;
+    }
+    if (p.fieldType === "country" || (p.fieldType === "countrycode" && !target.replace(/\D/g, ""))) {
+      var wcc2 = countryOf(p.wanted);
+      if (wcc2 && (countryOf(text(el)) === wcc2 || (val && countryOf(val) === wcc2))) return 1;
+    }
     if (p.fieldType === "countrycode") {
       var want = target.replace(/\D/g, "");
       // a country NAME stored in the code pool ("malaysia"): match the row by its name
@@ -561,12 +749,28 @@
     for (var i = 0; n && i < 4; i++, n = n.parentElement || n.parentNode || n.host) if (n.children && n.children.length >= 3 && Array.prototype.filter.call(n.children, function (c) { return c.tagName !== "INPUT" && text(c); }).length >= 3) return n;   // rows, not the two spans + radio of ONE row
     return null;
   }
+  // What the control shows now, when it POSITIVELY names a different country / code / currency than the wanted one ("" otherwise:
+  // an unreadable label, a flag only or an ambiguous "$" is never reported as a mismatch).
+  function shownMismatch(p) {
+    var ft = p.fieldType;
+    if (ft !== "country" && ft !== "countrycode" && ft !== "currency") return "";
+    var live = null; try { live = findElement(p); } catch (_) {}
+    if (!live) return "";
+    var shown = text(live) || (live.value != null ? String(live.value) : "");
+    if (!shown || shown.length > 60) return "";
+    if (ft === "country") { var a = countryOf(shown), b = countryOf(p.wanted); return a && b && a !== b ? shown : ""; }
+    if (ft === "currency") { var c1 = currencyOf(shown), c2 = currencyOf(p.wanted); return c1 && c2 && c1 !== c2 ? shown : ""; }
+    var wd = String(p.wanted == null ? "" : p.wanted).replace(/\D/g, ""), sc = codeOf(shown);
+    return wd && sc && sc !== wd && numbersOf(shown).indexOf(wd) < 0 ? shown : "";
+  }
   function settled(p, found, box, sig0) {
     var live = findElement(p);
     if (live && valueMatches(text(live) || live.value || "", p, true)) return true;
     if (!found.isConnected || !visible(found)) {
       // the row is gone: that is a pick only if the list closed. A long list that redraws its rows while it moves is still open.
       if (box && box.isConnected && (box.nodeType === 11 || visible(box)) && Array.prototype.filter.call(box.children, function (c) { return isTop(c); }).length >= 3) return false;
+      // The list closed, but a closed list is not proof: the control must not still show another country / code / currency.
+      if (shownMismatch(p)) return false;
       // no box to look at (rows in a shadow tree): the list is gone only if the screen no longer looks the same
       if (!box && sig0 !== undefined) return pointSig() !== sig0;
       return true;
@@ -666,6 +870,24 @@
     var e = document.elementFromPoint(x, y);
     for (var i = 0; e && e.shadowRoot && i < 5; i++) { var e2 = e.shadowRoot.elementFromPoint(x, y); if (!e2 || e2 === e) break; e = e2; }
     return e;
+  }
+  function describeNode(n) {
+    try { return lower(n.tagName) + (n.id ? "#" + String(n.id).slice(0, 24) : "") + (n.getAttribute("class") ? "." + String(n.getAttribute("class")).split(/\s+/)[0].slice(0, 24) : ""); } catch (_) { return "element"; }
+  }
+  // The element that would receive a finger at the centre of `el` when it is NOT `el` (or part of it): an overlay, a backdrop,
+  // a cookie banner or the closing animation of a list. null when `el` itself is on top or the point is off screen.
+  function coveredBy(el) {
+    try {
+      var r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      var vw = window.innerWidth || 400, vh = window.innerHeight || 800;
+      var x = Math.min(Math.max(r.left + r.width / 2, 1), vw - 1), y = Math.min(Math.max(r.top + r.height / 2, 1), vh - 1);
+      var top = deepPoint(x, y);
+      if (!top || top === el || el.contains(top) || top.contains(el)) return null;
+      var lab = el.closest && el.closest("label");
+      if (lab && (lab === top || lab.contains(top))) return null;
+      return top;
+    } catch (_) { return null; }
   }
   function pointSig() {
     var w = window, vw = w.innerWidth || 400, vh = w.innerHeight || 800, out = [];
@@ -919,7 +1141,7 @@
   // "pick": choose from a list that is already open in THIS document (the list can live outside the frame of its trigger)
   async function pick(p) {
     var wanted = String(p.wanted || "");
-    if (!wanted) return J({ ok: false, err: "no data value available for this field: " + p.fieldType });
+    if (!wanted) return J({ ok: false, err: noData(p) });
     var found = await findInOpenList(p, null);
     if (!found) {
       var sw0 = g.__ddgNeedSwipe && listSwipe(g.__ddgNeedSwipe, p);
@@ -938,6 +1160,11 @@
       var t = n.innerText || ""; var nums = (t.match(/(^|\D)([1-9]|[12]\d|3[01])(?=\D|$)/g) || []).length;
       if (nums >= 25 && t.length < bl) { best = n; bl = t.length; }
     }
+    // the day grid alone has no month title: climb until the title ("December 2026") and the arrows are inside
+    for (var up = 0; best && up < 5 && !/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+\d{4}\b/i.test((best.innerText || "").replace(/\s+/g, " ")); up++) {
+      if (!best.parentElement || best.parentElement === document.body) break;
+      best = best.parentElement;
+    }
     return best;
   }
   function calCurrent(root) {
@@ -948,14 +1175,28 @@
   }
   function calDay(root, n) {
     var cs = root.querySelectorAll("button,td,div,span,a,[role=gridcell]");
+    var cand = [];
     for (var i = 0; i < cs.length; i++) {
       var c = cs[i]; if (c.children.length > 1) continue;
-      if ((c.textContent || "").trim() !== String(n) || !visibleLoose(c)) continue;
-      var cls = lower(c.getAttribute("class") || "") + " " + lower((c.parentElement && c.parentElement.getAttribute("class")) || "");
-      if (/outside|other-?month|muted|disabled|adjacent|prev-?month|next-?month/.test(cls) || c.getAttribute("aria-disabled") === "true" || c.disabled) continue;
-      return c.querySelector("button") || c;
+      // not visibleLoose: the last rows of the grid may sit below the screen edge; they are scrolled into view before the tap
+      if ((c.textContent || "").trim() !== String(n) || !c.getClientRects().length) continue;
+      if (c.getAttribute("aria-disabled") === "true" || c.disabled === true) continue;
+      cand.push(c);
     }
-    return null;
+    // a <td> and the <button> in it both say "10": keep the innermost
+    cand = cand.filter(function (a) { return !cand.some(function (b) { return b !== a && a.contains(b); }); });
+    if (cand.length > 1) {
+      // days of the neighbouring months: first try the page's own "outside" marks (tokens, so tailwind "disabled:opacity-50" does not count) ...
+      var real = cand.filter(function (c) {
+        var toks = ((c.getAttribute("class") || "") + " " + ((c.parentElement && c.parentElement.getAttribute("class")) || "")).split(/\s+/);
+        return !toks.some(function (t) { return t.indexOf(":") < 0 && /(^|[-_])(outside|other-?month|adjacent|prev-?month|next-?month)($|[-_])/i.test(t); }) && c.getAttribute("data-outside") === null && c.getAttribute("data-outside-month") === null;
+      });
+      if (real.length) cand = real;
+      // ... then by place in the grid: 1-7 also appear at the end (next month), 22-31 also at the start (previous month)
+      if (cand.length > 1) cand = [n <= 7 ? cand[0] : cand[cand.length - 1]];
+    }
+    var d = cand[0];
+    return d ? (d.querySelector("button") || d) : null;
   }
   async function calClickText(root, txt) {
     var cs = root.querySelectorAll("button,td,div,span,a,li,[role=gridcell],[role=option]");
@@ -966,6 +1207,39 @@
     }
     return false;
   }
+  // previous / next arrows found by position: small clickable things left / right of the month title (no aria-label needed)
+  function calArrow(root, dir) {
+    var title = null, tn = root.querySelectorAll("button,div,span,a,h1,h2,h3,[role=heading]");
+    for (var i = 0; i < tn.length; i++) {
+      var tx = (tn[i].textContent || "").trim();
+      if (tn[i].children.length <= 1 && /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+\d{4}$/i.test(tx) && visibleLoose(tn[i])) { title = tn[i]; break; }
+    }
+    if (!title) return null;
+    var tr = title.getBoundingClientRect(), tcy = tr.top + tr.height / 2, best = null, bd = 1e9;
+    var cs = root.querySelectorAll("button,[role=button],a,svg,span,div");
+    for (var j = 0; j < cs.length; j++) {
+      var c = cs[j]; if (c === title || c.contains(title) || title.contains(c)) continue;
+      var r = c.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8 || r.width > 70 || r.height > 70) continue;
+      var cy = r.top + r.height / 2; if (Math.abs(cy - tcy) > 26) continue;
+      var cx = r.left + r.width / 2;
+      var d = dir < 0 ? (tr.left - cx) : (cx - tr.right);
+      if (d < 0) continue;
+      var clickable = c.tagName === "BUTTON" || c.getAttribute("role") === "button" || c.tagName === "A" || getComputedStyle(c).cursor === "pointer" || c.querySelector("svg");
+      if (!clickable) continue;
+      if (d < bd) { bd = d; best = c; }
+    }
+    if (best && best.tagName === "svg" && best.parentElement) best = best.parentElement;
+    return best;
+  }
+  function dateText(d, ph) {
+    function z(n) { return (n < 10 ? "0" : "") + n; }
+    ph = String(ph || "").toLowerCase();
+    if (/^y{2,4}[-\/.]m+[-\/.]d+/.test(ph)) return d.y + "-" + z(d.m) + "-" + z(d.d);
+    if (/^m+[-\/.]d+[-\/.]y/.test(ph)) return z(d.m) + "/" + z(d.d) + "/" + d.y;
+    var sep = (ph.match(/[-.]/) || ["/"])[0];
+    return z(d.d) + sep + z(d.m) + sep + d.y;
+  }
   async function fillDateViaPopup(el, p) {
     var d = parseDate(String(p.wanted || ""));
     if (!d) return { ok: false, err: 'cannot read "' + p.wanted + '" as a date (use DD/MM/YYYY, YYYY-MM-DD or 15 Aug 1999)' };
@@ -973,6 +1247,40 @@
     if (!root) { synthClick(el); await sleep(700); root = calRoot(); }
     if (!root) { await sleep(900); root = calRoot(); }
     if (!root) return { ok: false, err: "opened the date picker but no calendar appeared" };
+    // a date box in the pop-up ("DD/MM/YYYY"): type the date, the calendar follows it
+    try {
+      var dbox = null, ins = (root.parentElement || root).querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio])");
+      for (var ii = 0; ii < ins.length; ii++) if (visibleLoose(ins[ii]) && /d{1,2}.?m{1,2}|y{2,4}|mm|dd|date/i.test((ins[ii].placeholder || "") + " " + (ins[ii].getAttribute("aria-label") || ""))) { dbox = ins[ii]; break; }
+      if (dbox) {
+        var txt = dateText(d, dbox.placeholder);
+        try { dbox.focus(); } catch (_) {}
+        var setter = { call: function (t, v) { nativeValueSet(t, v); } };   // realm-safe (no "Illegal invocation" for a box in another frame)
+        // type it character by character (masked / validating boxes only react to real typing)
+        setter.call(dbox, "");
+        for (var ci = 0; ci < txt.length; ci++) {
+          setter.call(dbox, txt.slice(0, ci + 1));
+          try { dbox.dispatchEvent(new InputEvent("input", { data: txt.charAt(ci), inputType: "insertText", bubbles: true })); } catch (_) { dispatch(dbox, "input"); }
+          await sleep(25);
+        }
+        dispatch(dbox, "change");
+        await sleep(350);
+        var c0 = calCurrent(calRoot() || root);
+        if (!c0 || c0.y !== d.y || c0.m !== d.m) {
+          try { dbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); } catch (_) {}
+          await sleep(400);
+        }
+        root = calRoot() || root;
+        c0 = calCurrent(root);
+        if (c0 && c0.y === d.y && c0.m === d.m) {
+          var dd0 = calDay(root, d.d);
+          if (dd0) {
+            var wasSel = /selected|active/.test(lower(dd0.getAttribute("class") || "")) || dd0.getAttribute("aria-selected") === "true";
+            if (!wasSel) { synthClick(dd0); await sleep(350); }
+            return { ok: true, via: "calendar (typed)" };
+          }
+        }
+      }
+    } catch (_) {}
     // year / month drop-downs inside the calendar
     var sels = root.querySelectorAll("select");
     for (var si = 0; si < sels.length; si++) {
@@ -998,7 +1306,7 @@
         for (var pg = 0; pg < 40 && !drilled; pg++) {
           root = calRoot() || root;
           if (await calClickText(root, String(d.y))) { drilled = true; break; }
-          var prevB = root.querySelector('[aria-label*="prev" i],[class*="prev" i],[title*="prev" i]');
+          var prevB = root.querySelector('[aria-label*="prev" i],[class*="prev" i],[title*="prev" i]') || calArrow(root, -1);
           if (!prevB) break;
           synthClick(prevB); await sleep(120);
         }
@@ -1006,27 +1314,57 @@
       }
       // 2) fall back to the previous / next arrows
       cur = calCurrent(root);
-      var guard = 0;
+      var guard = 0, slow = false;
       while (cur && (cur.y !== d.y || cur.m !== d.m) && guard++ < 700) {
         var diff = (d.y * 12 + d.m) - (cur.y * 12 + cur.m);
-        var btn = diff < 0
+        // far away: click many times in a row, then look where we are (one look per 10-12 months instead of one per month)
+        var burst = slow ? 1 : Math.min(Math.abs(diff) > 2 ? Math.abs(diff) - 1 : 1, 12);
+        var btn = (diff < 0
           ? root.querySelector('[aria-label*="prev" i],[class*="prev" i],[title*="prev" i]')
-          : root.querySelector('[aria-label*="next" i],[class*="next" i],[title*="next" i]');
+          : root.querySelector('[aria-label*="next" i],[class*="next" i],[title*="next" i]')) || calArrow(root, diff < 0 ? -1 : 1);
         if (!btn) break;
-        synthClick(btn); await sleep(40);
-        root = calRoot() || root;
-        var nc = calCurrent(root); if (!nc) break; cur = nc;
+        for (var bi = 0; bi < burst; bi++) { synthClick(btn); await new Promise(function (r) { setTimeout(r, 0); }); }
+        await sleep(burst > 1 ? 120 : 60);
+        if (!root.isConnected) root = calRoot() || root;
+        var nc = calCurrent(root); if (!nc) { root = calRoot() || root; nc = calCurrent(root); if (!nc) break; }
+        // the page ignored the fast clicks: fall back to one click at a time
+        if (burst > 1 && nc.y === cur.y && nc.m === cur.m) slow = true;
+        // overshot (the page took every click): the next round goes the other way, one at a time
+        if (burst > 1 && ((diff < 0 && (nc.y * 12 + nc.m) < (d.y * 12 + d.m)) || (diff > 0 && (nc.y * 12 + nc.m) > (d.y * 12 + d.m)))) slow = true;
+        cur = nc;
       }
     }
+    root = calRoot() || root;
     var day = calDay(root, d.d);
     if (!day) return { ok: false, err: "calendar: could not find day " + d.d + " of " + String(d.m) + "/" + d.y };
+    try { day.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
+    await sleep(150);
     synthClick(day); await sleep(350);
     return { ok: true, via: "calendar" };
   }
 
+  // Says what was detected, what was tried and why it failed, instead of "no matching option".
+  var KIND_NAME = { country: "country", countrycode: "country-code", currency: "currency", state: "state / region", choice: "drop-down",
+                    dobyear: "birth-year", dobmonth: "birth-month", dobday: "birth-day", dob: "date-of-birth" };
+  function listMiss(p, trigger, opened) {
+    var kind = KIND_NAME[p.fieldType] || "custom";
+    var shown = ""; try { shown = text(trigger).slice(0, 24); } catch (_) {}
+    var msg = "A " + kind + " selector was detected (<" + lower(trigger && trigger.tagName) + ">" + (shown ? ' currently showing "' + shown + '"' : "") + "). ";
+    if (!opened) {
+      msg += "It did not visibly open after a click, so no option list could be read; the control may ignore scripted clicks or be covered. ";
+    } else {
+      msg += 'The list opened, but no option matched "' + p.wanted + '" among the options currently loaded' +
+        (g.__ddgNeedSwipe ? " (the list did not scroll from script and needs a real drag)" : "") +
+        ". The list may need scrolling or more loading, or label the value differently" +
+        (p.fieldType === "countrycode" ? " (try the country name instead of the dial code, or the reverse)" : "") +
+        (p.fieldType === "currency" ? " (try the currency code, e.g. USD, instead of the name, or the reverse)" : "") + ". ";
+    }
+    return msg + "[seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]";
+  }
+
   async function chooseCustom(el, p) {
     var wanted = String(p.wanted || "");
-    if (!wanted) return { ok: false, err: "no data value available for this field: " + p.fieldType };
+    if (!wanted) return { ok: false, err: noData(p) };
     var trigger = el;
     if (el.id === "selectedCountry" || el.matches(".hwid-selectedCountryName,[id*=selectedCountry]")) {
       trigger = el.closest("[role=button],button,[onclick],.hwid-countryWidthFix,.hwid-selectedCountryName") || el;
@@ -1048,9 +1386,9 @@
       if (!opened) {
         // The page may ignore synthetic clicks on the trigger (list never opened): ask the engine for a real tap on it.
         try { trigger.scrollIntoView({ block: "center", inline: "nearest" }); await sleep(150); } catch (_) {}
-        return { ok: false, stage: "open", native: nativeInfo(trigger), err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
+        return { ok: false, stage: "open", native: nativeInfo(trigger), err: listMiss(p, trigger, false) };
       }
-      return { ok: false, err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
+      return { ok: false, err: listMiss(p, trigger, true) };
     }
     return await clickOption(found, trigger, p);
   }
@@ -1505,6 +1843,19 @@
     } catch (_) {}
   }
   // ------------------------------------------------------------------ fill
+  // the flag / "+91" control in the same row as [box]
+  function dialTriggerNear(box) {
+    var re = /^(?:[A-Za-z]{2,3}\s?)?\(?\+\s?\d{1,4}\)?$/;
+    for (var q = box.parentElement, d = 0; q && d < 5; d++, q = q.parentElement) {
+      var c = q.querySelectorAll("button,[role=button],[role=combobox],div,span,a");
+      for (var i = 0; i < c.length && i < 200; i++) {
+        var x = c[i]; if (x === box || x.contains(box) || x.querySelector("input")) continue;
+        var t = (x.innerText || x.textContent || "").replace(/[\u25B2-\u25BF\u2304\u02C5]/g, "").replace(/\s+/g, " ").trim();
+        if (t && t.length <= 12 && re.test(t) && visible(x)) return x;
+      }
+    }
+    return null;
+  }
   async function fill(p) {
     var started = Date.now(), el = null;
     while (Date.now() - started < ELEMENT_WAIT_MS && !el) { el = findElement(p); if (!el) await sleep(250); }
@@ -1527,13 +1878,22 @@
       // nothing: open the control (mouse-down) and pick the option.
       var cb = comboHost(el);
       if (cb) { el = cb; await ensureEnabled(el); return J(await chooseCustom(el, p)); }
+      // A country-code step that landed on the phone / e-mail box itself (the page swapped its layout after typing: Binance shows the
+      // "+91" picker NEXT to the number): never type the code into the number, find the picker beside it and use that.
+      if (p.fieldType === "countrycode" && (tag === "input" || tag === "textarea") && !el.readOnly &&
+          !/^\s*\+?\s*\d{1,4}\s*$/.test(String(el.value || ""))) {
+        var trig = null; try { trig = findDialTrigger(); } catch (_) {}
+        if (!trig) { try { trig = dialTriggerNear(el); } catch (_) {} }
+        if (trig && trig !== el) { el = trig; await ensureEnabled(el); return J(await chooseCustom(el, p)); }
+        return J({ ok: false, err: "country-code picker not visible (the phone box is not split yet)" });
+      }
       var isNative = tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
       // a date field that is a button ("Pick a date") opening a calendar
       if (/^dob/.test(p.fieldType || "") && !isNative && !datePart(p)) return J(await fillDateViaPopup(el, p));
       var isCustom = !isNative || el.matches(CUSTOM_SEL) ||
         (tag === "input" && !/^dob/.test(p.fieldType || "") && (el.readOnly || /^(combobox|button)$/.test(lower(el.getAttribute("role"))) || el.hasAttribute("aria-haspopup")));
       if (isCustom) return J(await chooseCustom(el, p));
-      if (!wanted) return J({ ok: false, err: "no data value available for this field: " + p.fieldType });
+      if (!wanted) return J({ ok: false, err: noData(p) });
 
       if (type === "checkbox" || type === "radio") {
         var want = !/^(false|0|no|off)$/i.test(wanted.trim());
@@ -1547,10 +1907,7 @@
       }
 
       var win = el.ownerDocument.defaultView;
-      var proto = tag === "textarea" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-      var desc = Object.getOwnPropertyDescriptor(proto, "value"), setter = desc && desc.set;
-      if (!setter) return J({ ok: false, err: "native value setter unavailable" });
-      function setValue(v) { setter.call(el, v); }
+      function setValue(v) { if (!nativeValueSet(el, v)) throw new Error("could not write a value into <" + tag + ">"); }
 
       var isDob = /^dob/.test(p.fieldType);
       var value = wanted;
@@ -1602,7 +1959,7 @@
       }
       var ok = el.value === value || sameEntered(el.value, value);
       return J(ok ? { ok: true } : { ok: false, err: 'value did not stick (page shows "' + String(el.value).slice(0, 24) + '", wanted "' + String(value).slice(0, 24) + '", input type ' + (type || "text") + ")" });
-    } catch (e) { return J({ ok: false, err: "fill error: " + (e && e.message || String(e)) }); }
+    } catch (e) { return J({ ok: false, err: describeError(e, el, "fill") }); }
   }
 
   // ------------------------------------------------------------------ click
@@ -1741,6 +2098,12 @@
       }
       el.scrollIntoView({ block: "center" });
       await sleep(250);
+      // The page may have re-rendered while we scrolled: a click on a detached node goes nowhere but "succeeds". Find it again once.
+      if (!el.isConnected) {
+        var again = null; try { again = find(); } catch (_) {}
+        if (again && again.el && again.el.isConnected) { el = again.el; try { el.scrollIntoView({ block: "center" }); } catch (_) {} await sleep(150); }
+        else return J({ ok: false, err: "the click target was replaced by the page after it was found (stale element) and could not be found again. labels=" + JSON.stringify(p.labels || []) });
+      }
       if (el.tagName === "A" && el.target === "_blank") el.target = "_self";
       window.__ddgNavMark = true;
       try { el.focus(); } catch (_) {}
@@ -1764,7 +2127,7 @@
         if (chk.root === document.body || chk.root === document.documentElement) chk.root = null;
       } catch (_) {}
       try {
-        chk.mo = new MutationObserver(function (list) {
+        chk.cb = function (list) {
           for (var i = 0; i < list.length; i++) {
             var t = list[i].target;
             if (t && t.nodeType === 1 && t.closest && t.closest("[data-automation-hud]")) continue;
@@ -1772,12 +2135,17 @@
             if (chk.root && t && !(chk.root.contains(t) || (t.contains && t.contains(chk.root)))) continue;
             chk.muts++;
           }
-        });
+        };
+        chk.mo = new MutationObserver(chk.cb);
         chk.mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
       } catch (_) {}
+      // Wait (bounded) until nothing sits on top of the control: an overlay that is still fading out swallows a finger.
+      var cover = coveredBy(el), cw2 = Date.now();
+      while (cover && Date.now() - cw2 < 3000) { await sleep(150); cover = el.isConnected ? coveredBy(el) : null; }
+      chk.coveredBy = cover ? describeNode(cover) : "";
       g.__ddgClickCheck = chk;
       synthClick(el);
-      return J({ ok: true, via: hit.via });
+      return J({ ok: true, via: hit.via, covered: chk.coveredBy });
     } catch (e) { return J({ ok: false, err: "click error: " + e.message }); }
   }
 
@@ -1789,8 +2157,74 @@
     await sleep(250);
     try { if (c.mo) c.mo.disconnect(); } catch (_) {}
     var el = c.el;
-    if (c.muts > 0 || location.href !== c.href || !el || !el.isConnected || !visible(el)) return J({ ok: true, via: "page reacted" });
-    return J({ ok: false, stage: "tap", native: nativeInfo(el), err: "the page ignored the click" });
+    if (c.muts > 0 || location.href !== c.href) return J({ ok: true, via: "page reacted" });
+    // detached with nothing changing around it: the node was already stale, the click never landed (not a reaction)
+    if (!el || !el.isConnected) return J({ ok: false, stage: "stale", err: "the clicked element was removed from the page without any other change: the click did not land on a live element" });
+    if (!visible(el)) return J({ ok: true, via: "page reacted" });
+    // keep watching: the engine now taps for real and asks again, and a reaction in place (no navigation) must still count
+    try { if (c.cb) { c.muts = 0; c.mo = new MutationObserver(c.cb); c.mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); g.__ddgClickCheck = c; } } catch (_) {}
+    return J({ ok: false, stage: "tap", native: nativeInfo(el), err: "the page ignored the click" + (c.coveredBy ? "; the target was covered by <" + c.coveredBy + ">" : "") });
+  }
+
+  // ------------------------------------------------------------------ Selenium-style reads and waits
+  // query:   {op: exists|visible|enabled|text|value|attr|checked, attr?, expect?}  + the usual locator fields (id/css/xpath/name/hints)
+  //          -> {ok, found, value}; with `expect` the answer is also compared (verify entered value / verify selection)
+  function readOp(el, p) {
+    var op = p.op || "exists";
+    if (op === "exists") return true;
+    if (!el) return null;
+    if (op === "visible") return visible(el);
+    if (op === "enabled") return !disabledish(el);
+    if (op === "text") return text(el);
+    if (op === "value") return el.value != null && el.value !== "" ? String(el.value) : text(el);
+    if (op === "attr") return el.getAttribute(p.attr || "");
+    if (op === "checked") return stateOf(el);
+    return null;
+  }
+  async function query(p) {
+    var el = null; try { el = findElement(p); } catch (_) {}
+    var found = !!el, v = readOp(el, p);
+    if (p.op && p.op !== "exists" && !found) return J({ ok: false, found: false, err: "element not found, so '" + p.op + "' could not be read" });
+    if (p.expect !== undefined && p.expect !== null) {
+      var same = p.op === "text" || p.op === "value" || p.op === "attr"
+        ? (sameEntered(v, p.expect) || valueMatches(v, { fieldType: p.fieldType || "", wanted: p.expect }, true))
+        : String(v) === String(p.expect);
+      return J({ ok: same, found: found, value: v, err: same ? undefined : "expected " + JSON.stringify(p.expect) + " but the page shows " + JSON.stringify(v == null ? null : String(v).slice(0, 60)) });
+    }
+    return J({ ok: true, found: found, value: v });
+  }
+  // waitfor: {condition: exists|visible|hidden|gone|clickable|enabled|text|value|urlchange|urlcontains, text?, fromUrl?, timeoutMs?}
+  async function waitFor(p) {
+    var cond = p.condition || "visible", limit = Math.min(Math.max(Number(p.timeoutMs) || 15000, 200), 120000);
+    var t0 = Date.now(), last = "";
+    function check() {
+      var el = null; try { el = p.css || p.id || p.xpath || p.name ? findElement(p) : null; } catch (_) {}
+      switch (cond) {
+        case "exists": last = el ? "present" : "absent"; return !!el;
+        case "gone": last = el ? "still present" : "absent"; return !el;
+        case "visible": last = el ? (visible(el) ? "visible" : "present but not visible") : "absent"; return !!el && visible(el);
+        case "hidden": last = el ? (visible(el) ? "still visible" : "hidden") : "absent"; return !el || !visible(el);
+        case "enabled": last = el ? (disabledish(el) ? "present but disabled" : "enabled") : "absent"; return !!el && !disabledish(el);
+        case "clickable": {
+          if (!el) { last = "absent"; return false; }
+          if (!visible(el)) { last = "present but not visible"; return false; }
+          if (disabledish(el)) { last = "present but disabled"; return false; }
+          var cv = coveredBy(el); if (cv) { last = "covered by <" + describeNode(cv) + ">"; return false; }
+          last = "clickable"; return true;
+        }
+        case "text": {
+          var hay = canon(el ? text(el) : (document.body ? document.body.innerText : "")); last = "text not found (" + hay.length + " characters read)";
+          return !!canon(p.text) && hay.indexOf(canon(p.text)) >= 0;
+        }
+        case "value": last = el ? 'shows "' + String(el.value == null ? "" : el.value).slice(0, 40) + '"' : "absent"; return !!el && sameEntered(el.value, p.text);
+        case "urlchange": last = "still " + location.href.slice(0, 80); return location.href !== (p.fromUrl || "");
+        case "urlcontains": last = "url is " + location.href.slice(0, 80); return location.href.indexOf(p.text || "") >= 0;
+        default: last = "unknown condition " + cond; return false;
+      }
+    }
+    if (!/^(exists|gone|visible|hidden|enabled|clickable|text|value|urlchange|urlcontains)$/.test(cond)) return J({ ok: false, err: "unknown wait condition '" + cond + "'" });
+    while (Date.now() - t0 < limit) { if (check()) return J({ ok: true, waitedMs: Date.now() - t0 }); await sleep(150); }
+    return J({ ok: false, err: "timed out after " + (Date.now() - t0) + " ms waiting for '" + cond + "'; last state: " + last });
   }
 
   // ------------------------------------------------------------------ frames
@@ -1801,7 +2235,13 @@
     if (kind === "fill") return await fill(params);
     if (kind === "click") return await click(params);
     if (kind === "verify") return await verify();
+    if (kind === "peek") {
+      var pe = null; try { pe = findElement(params); } catch (_) {}
+      return J({ ok: !!pe, value: pe ? String(pe.value != null && pe.value !== "" ? pe.value : (pe.isContentEditable ? pe.textContent : "")) : "" });
+    }
     if (kind === "pick") return await pick(params);
+    if (kind === "query") return await query(params);
+    if (kind === "waitfor") return await waitFor(params);
     return J({ ok: false, err: "unknown executor call " + kind });
   }
 
