@@ -556,6 +556,15 @@
       return "password";
     }
     if (type === "date") return "dob";
+    // A verification-code box. "Email verification code" mentions e-mail but is NOT the e-mail box: without this rule it was
+    // recorded as e-mail (and, right after the real e-mail box, as "confirm e-mail").
+    if (isTextInput && type !== "password") {
+      let otpLab = ""; try { otpLab = (getLabel(el) || ""); } catch (_) {}
+      otpLab = (otpLab + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.id || "")).toLowerCase();
+      otpLab += " " + splitWords(otpLab);
+      if (ac === "one-time-code" ||
+          /\b(otp|2fa|passcode|one[-\s]?time\s*(code|pass(word|code)|pin)|(verification|verify|security|confirmation|auth(entication)?|sms|login|e-?mail)\s*(code|pin))\b/.test(otpLab)) return "otp";
+    }
     // v33: an e-mail box is an e-mail box, whatever its class / name / id say ("name" in "email-name" made it a full name)
     if (isTextInput && (type === "email" || ac === "email" || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("placeholder") || "") || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("aria-label") || ""))) return "email";
     {

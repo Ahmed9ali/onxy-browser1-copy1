@@ -20,6 +20,8 @@ data class AutomationScript(
     val headless: Boolean = false,
     /** Optional: e-mail boxes get a disposable Mail.tm test inbox and "otp" boxes get the code from its message. */
     val tempEmail: Boolean = false,
+    /** Which disposable-mail service the temporary e-mail uses: "mailtm" (default) or "1secmail". */
+    val emailProvider: String = "mailtm",
     val createdAt: Long,
     val updatedAt: Long,
     val steps: List<RecordedStep>,
@@ -34,6 +36,7 @@ data class AutomationScript(
         put("humanize", humanize)
         put("headless", headless)
         put("tempEmail", tempEmail)
+        put("emailProvider", emailProvider)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("steps", JSONArray().apply { steps.forEach { put(it.toJson()) } })
@@ -64,6 +67,7 @@ data class AutomationScript(
                 humanize = json.optBoolean("humanize", false),
                 headless = json.optBoolean("headless", false),
                 tempEmail = json.optBoolean("tempEmail", false),
+                emailProvider = json.optString("emailProvider", "mailtm").ifBlank { "mailtm" },
                 createdAt = json.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),
                 steps = steps,

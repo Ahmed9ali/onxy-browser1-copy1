@@ -35,7 +35,7 @@ class MailTmProvider : TemporaryEmailProvider {
         val domains = call("GET", "/domains")
         if (domains.code != 200) throw EmailProviderException(EmailErrorKind.REJECTED, "Mail.tm domain list was refused (HTTP ${domains.code}).")
         val domain = try {
-            val members = JSONObject(domains.body).optJSONArray("hydra:member") ?: JSONArray()
+            val members = members(domains.body)
             (0 until members.length()).map { members.getJSONObject(it) }
                 .firstOrNull { it.optBoolean("isActive", true) && !it.optBoolean("isPrivate", false) }
                 ?.optString("domain").orEmpty()
@@ -66,7 +66,7 @@ class MailTmProvider : TemporaryEmailProvider {
             else -> throw EmailProviderException(EmailErrorKind.REJECTED, "Mail.tm refused the message list (HTTP ${r.code}).")
         }
         return try {
-            val arr = JSONObject(r.body).optJSONArray("hydra:member") ?: JSONArray()
+            val arr = members(r.body)
             (0 until arr.length()).map { i ->
                 val m = arr.getJSONObject(i)
                 EmailSummary(
@@ -158,6 +158,12 @@ class MailTmProvider : TemporaryEmailProvider {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** Mail.tm answers with a plain JSON array unless "application/ld+json" is requested, and with {"hydra:member": [...]} then. Both are read. */
+    private fun members(body: String): JSONArray {
+        val t = body.trim()
+        return if (t.startsWith("[")) JSONArray(t) else JSONObject(t).optJSONArray("hydra:member") ?: JSONArray()
     }
 
     private fun backoffMs(attempt: Int): Long {

@@ -19,6 +19,9 @@ data class AutomationSessionState(
     val finishedAtMillis: Long = 0L,
     val error: String = "",
     val emailProvider: String = "",
+    /** Repeat runs of the script: how many are done / planned. */
+    val cyclesDone: Int = 0,
+    val cyclesTotal: Int = 1,
 ) {
     val remainingSteps: Int get() = (totalSteps - completedSteps).coerceAtLeast(0)
     val progressPercent: Int get() = if (totalSteps <= 0) 0 else (completedSteps * 100 / totalSteps).coerceIn(0, 100)

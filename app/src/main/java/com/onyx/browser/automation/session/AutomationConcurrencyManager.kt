@@ -57,6 +57,17 @@ class AutomationConcurrencyManager(
         return null
     }
 
+    /** After the limit was raised: starts queued sessions that now fit. Returns the next one to start, or null. */
+    @Synchronized
+    fun promote(): String? {
+        if (queue.isNotEmpty() && running.size < safeLimit()) {
+            val next = queue.removeFirst()
+            running.add(next)
+            return next
+        }
+        return null
+    }
+
     @Synchronized fun runningCount(): Int = running.size
     @Synchronized fun queuedCount(): Int = queue.size
 

@@ -42,6 +42,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.onyx.browser.automation.email.EmailProviderException
 import com.onyx.browser.automation.email.EmailVerificationHandler
 import com.onyx.browser.automation.email.MailTmProvider
+import com.onyx.browser.automation.email.OneSecMailProvider
 import com.onyx.browser.automation.email.OtpResult
 import com.onyx.browser.automation.email.VerificationDomainAllowlist
 import org.json.JSONArray
@@ -85,13 +86,18 @@ class AutomationAsyncBridge {
     }
 }
 
-object AutomationEngine {
-    private const val TAG = "AutomationEngine"
-    private const val HUD_VIEW_TAG = "ddg_automation_hud_overlay"
-    private const val ASYNC_BRIDGE_NAME = "AutomationAsync"
-    private const val MAX_WAIT_MS = 300_000L
-    private const val PAGE_READY_TIMEOUT_MS = 20_000L
-    private const val PAGE_READY_POST_MS = 1_000L
+/**
+ * The whole automation engine as a CLASS: every piece of run state lives in the instance, so a background session can own its
+ * own instance (own WebView, own progress, own variables). [AutomationEngine] below is the one instance the visible browser,
+ * the recorder and the HUD use.
+ */
+open class AutomationEngineCore {
+    private val TAG = "AutomationEngine"
+    private val HUD_VIEW_TAG = "ddg_automation_hud_overlay"
+    private val ASYNC_BRIDGE_NAME = "AutomationAsync"
+    private val MAX_WAIT_MS = 300_000L
+    private val PAGE_READY_TIMEOUT_MS = 20_000L
+    private val PAGE_READY_POST_MS = 1_000L
 
     private val DYNAMIC_FIELDS = setOf("email", "emailmobile", "confirmemail", "phone", "confirmphone", "username", "otp", "country", "countrycode", "dob", "dobyear", "dobmonth", "dobday")
 
@@ -112,6 +118,7 @@ object AutomationEngine {
     } catch (_: Exception) { false }
 
     private fun visibleWebView(): WebView? {
+        if (ownsWebView) return currentWebView?.get()   // a background session has exactly one WebView: its own
         knownWebViews.removeAll { it.get() == null }
         val cur = currentWebView?.get()
         if (cur != null && isReallyVisible(cur)) return cur
@@ -212,6 +219,7 @@ object AutomationEngine {
 
     private fun updateStatus(msg: String) {
         _statusMessage.postValue(msg)
+        sessionListener?.onStatus(msg)
         hudStatus = msg
         Log.d(TAG, "Status: $msg")
     }
@@ -219,6 +227,7 @@ object AutomationEngine {
     private fun updateProgress(done: Int, total: Int) {
         _completedCount.postValue(done)
         _totalTargetCount.postValue(total)
+        sessionListener?.onProgress(done, total)
         hudCompleted = done
         hudTotal = total
     }
@@ -340,6 +349,13 @@ object AutomationEngine {
 
         VaultRepository.init(context)
 
+        if (script.headless) {
+            // Headless Mode: no browser tab, no visible page. The run is a background session (own WebView, own state).
+            val id = com.onyx.browser.automation.session.AutomationSessionManager.start(context, script, repeatCount)
+            if (id != null) Toast.makeText(context, "Running \"${script.name}\" in the background. See Sessions (Home > View logs).", Toast.LENGTH_LONG).show()
+            return
+        }
+
         val config = AutomationConfig(
             targetUrl = script.url,
             groupNames = script.groupNames,
@@ -422,6 +438,15 @@ object AutomationEngine {
         if (hudSelectedGroups.isEmpty()) {
             Toast.makeText(appContext, "Select a recurring data group first", Toast.LENGTH_SHORT).show()
             return
+        }
+        if (script.headless) {
+            val ctx = appContext
+            if (ctx != null) {
+                com.onyx.browser.automation.session.AutomationSessionManager.start(ctx, script.copy(groupNames = hudSelectedGroups, defaultGroupName = hudSelectedDefaultGroup), hudRunRepeatCount)
+                Toast.makeText(ctx, "Running \"${script.name}\" in the background. See Sessions (Home > View logs).", Toast.LENGTH_LONG).show()
+                closeHud()
+                return
+            }
         }
         val config = AutomationConfig(
             targetUrl = script.url,
@@ -589,8 +614,8 @@ object AutomationEngine {
     // ------------------------------------------------------------------------------------------------------------
 
     // A step recorded inside an iframe keeps the frame hostname in front of its CSS selector: "@@frame:host@@css".
-    private const val FRAME_PREFIX = "@@frame:"
-    private const val FRAME_SUFFIX = "@@"
+    private val FRAME_PREFIX = "@@frame:"
+    private val FRAME_SUFFIX = "@@"
 
     private fun frameHostOf(step: RecordedStep): String? {
         val s = step.cssSelector
@@ -771,6 +796,76 @@ object AutomationEngine {
         }
     }
 
+    // ------------------------------------------------------------------ background (headless) sessions
+    /** What a background session reports to whoever started it (the session manager / dashboard). All calls come on the main thread. */
+    interface SessionListener {
+        fun onStatus(text: String)
+        fun onStep(index: Int, total: Int, label: String)
+        fun onProgress(done: Int, total: Int)
+        /** [state] is the engine's last state: COMPLETED, ERROR, WAITING_DATA_EXHAUSTED, WAITING_CAPTCHA_HUMAN, IDLE (stopped)... */
+        fun onFinished(state: AutomationState, message: String)
+    }
+
+    @Volatile var sessionListener: SessionListener? = null
+    private var ownsWebView = false
+    private var isolatedProfile: String? = null
+
+    /** The root view of whatever tab the person is looking at: a hidden session WebView is parked behind it so the page really renders. */
+    fun visibleRootView(): ViewGroup? = try { visibleWebView()?.rootView as? ViewGroup } catch (_: Exception) { null }
+
+    /** The user agent of the browser tab, so a background session is treated by sites like the visible browser. */
+    fun referenceUserAgent(): String? = try { visibleWebView()?.settings?.userAgentString } catch (_: Exception) { null }
+
+    /**
+     * Runs [config]'s script in [webView], a WebView this engine instance owns (no browser tab, no HUD).
+     * Everything the run needs is instance state, so two sessions never see each other's data, step or progress.
+     */
+    fun runOwnedSession(context: Context, webView: WebView, config: AutomationConfig, listener: SessionListener, profileName: String?) {
+        val script = config.script
+        if (script == null) { listener.onFinished(AutomationState.ERROR, "This session has no script."); return }
+        appContext = context.applicationContext
+        VaultRepository.init(context)
+        AutomationScriptRepository.init(context)
+        ownsWebView = true
+        isolatedProfile = profileName
+        sessionListener = listener
+        currentWebView = WeakReference(webView)
+        knownWebViews.add(WeakReference(webView))
+        try { webView.addJavascriptInterface(asyncBridge, ASYNC_BRIDGE_NAME) } catch (e: Exception) { Log.e(TAG, "async bridge failed: ${e.message}") }
+        currentConfig = config
+        hudGroupName = config.groupNames.joinToString(", ")
+        updateProgress(0, config.targetRepeatCount)
+        updateState(AutomationState.NAVIGATING)
+        automationJob?.cancel()
+        automationJob = scope.launch {
+            try {
+                runScriptExecution(script, config, navigateFirstCycle = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "background session failed: ${e.message}", e)
+                updateStatus("Stopped by an error: ${e.message}")
+                updateState(AutomationState.ERROR)
+            } finally {
+                listener.onFinished(hudState, hudStatus)
+            }
+        }
+    }
+
+    /** Ends a background session's instance for good (job, mail inbox, listener). */
+    fun releaseSession() {
+        // the test inbox (if any) is deleted in the background: this scope is cancelled below
+        val mail = mailHandler
+        mailHandler = null
+        if (mail != null) CoroutineScope(Dispatchers.IO).launch { try { mail.close() } catch (_: Exception) { } }
+        automationJob?.cancel()
+        removeExecutorScript()
+        sessionListener = null
+        currentWebView = null
+        knownWebViews.clear()
+        scope.coroutineContext[Job]?.cancel()
+    }
+
     // ------------------------------------------------------------------ optional temporary e-mail (per script, per cycle)
     // One inbox per cycle; it belongs to this run only and is deleted when the cycle starts over, the run ends or is stopped.
     private var mailHandler: EmailVerificationHandler? = null
@@ -787,9 +882,9 @@ object AutomationEngine {
     }
 
     /** "email" -> address of this cycle's test inbox (created on first use); "otp" -> the code from the message that arrived there. */
-    private suspend fun tempMailValue(base: String): MailValue {
+    private suspend fun tempMailValue(script: AutomationScript, base: String): MailValue {
         val handler = mailHandler ?: EmailVerificationHandler(
-            provider = MailTmProvider(),
+            provider = if (script.emailProvider == "1secmail") OneSecMailProvider() else MailTmProvider(),
             allowlist = VerificationDomainAllowlist(emptyList()),   // links are not opened by the engine yet: nothing is allowed
             log = { Log.d(TAG, "[mail] $it") },
         ).also { mailHandler = it }
@@ -815,7 +910,7 @@ object AutomationEngine {
     }
 
     /** Real taps on one option of a custom list before the step is reported as failed. */
-    private const val MAX_OPTION_TAPS = 3
+    private val MAX_OPTION_TAPS = 3
 
     private suspend fun runFieldStep(webView: WebView, step: RecordedStep, value: String, humanize: Boolean): JSONObject {
         val host = frameHostOf(step)
@@ -984,6 +1079,7 @@ object AutomationEngine {
             while (stepIdx < script.steps.size) {
                 loopJumpTo = -1
                 val step = script.steps[stepIdx]
+                sessionListener?.onStep(stepIdx + 1, script.steps.size, step.displayLabel)
                 if (!scope.isActive) {
                     Log.d(TAG, "runScriptExecution: scope cancelled at step $stepIdx")
                     return
@@ -1024,13 +1120,13 @@ object AutomationEngine {
                         val mailBase = VaultRepository.splitOrdinal(fstep.fieldType.lowercase()).first
                         var mailError = ""
                         val mailValue: String? = if (script.tempEmail && mirrored == null && step.customValue.isBlank() && (mailBase == "email" || mailBase == "otp")) {
-                            when (val mv = tempMailValue(mailBase)) {
+                            when (val mv = tempMailValue(script, mailBase)) {
                                 is MailValue.Value -> mv.text
                                 is MailValue.Failure -> { mailError = mv.message; null }
                             }
                         } else null
                         val valToFill = mirrored ?: mailValue ?: resolveFieldValue(fstep, activeProfile, defaultProfile, fslot)
-                        updateStatus("Filling ${step.displayLabel}" + (if (fslot.isNotBlank()) " [$fslot]" else "") + (if (mailValue != null) " (Mail.tm test inbox)" else "") + "...")
+                        updateStatus("Filling ${step.displayLabel}" + (if (fslot.isNotBlank()) " [$fslot]" else "") + (if (mailValue != null) " (test inbox: ${mailHandler?.providerName ?: "e-mail"})" else "") + "...")
                         Log.d(TAG, "field step ${stepIdx + 1}: type=${fstep.fieldType} slot=$fslot value=$valToFill")
                         if (config.humanize) delay(Random.nextLong(500, 3000))
 
@@ -1406,11 +1502,20 @@ object AutomationEngine {
         }
     }
 
+    private fun isolatedProfileOrNull(): androidx.webkit.Profile? = try {
+        isolatedProfile?.let { androidx.webkit.ProfileStore.getInstance().getProfile(it) }
+    } catch (_: Throwable) { null }
+
     private fun clearTabData(webView: WebView) {
+        if (ownsWebView && isolatedProfileOrNull() == null) {
+            // no separate cookie jar for this session on this WebView version: the shared cookies belong to the browser, leave them
+            webView.evaluateJavascript("try { localStorage.clear(); sessionStorage.clear(); } catch(_) {}", null)
+            return
+        }
         try {
             val url = webView.url.orEmpty()
             if (url.isNotBlank()) {
-                val cm = CookieManager.getInstance()
+                val cm = if (ownsWebView) isolatedProfileOrNull()!!.cookieManager else CookieManager.getInstance()
                 val host = try { android.net.Uri.parse(url).host.orEmpty() } catch (_: Exception) { "" }
                 // the host and every parent domain ("a.b.example.com" -> ".b.example.com", ".example.com"): logins often live on the parent
                 val domains = ArrayList<String>()
@@ -1432,7 +1537,7 @@ object AutomationEngine {
                 try {
                     val uri = android.net.Uri.parse(url)
                     val origin = uri.scheme + "://" + uri.host + (if (uri.port > 0) ":" + uri.port else "")
-                    WebStorage.getInstance().deleteOrigin(origin)
+                    (if (ownsWebView) isolatedProfileOrNull()?.webStorage else WebStorage.getInstance())?.deleteOrigin(origin)
                 } catch (_: Exception) {}
             }
             webView.clearCache(true); webView.clearFormData(); webView.clearHistory()
@@ -1450,6 +1555,7 @@ object AutomationEngine {
     }
 
     private fun clearAllData(webView: WebView) {
+        if (ownsWebView) { clearTabData(webView); return }   // never wipe the browser's own cookies from a background session
         try {
             webView.clearCache(true); webView.clearHistory(); webView.clearFormData()
             CookieManager.getInstance().removeAllCookies(null)
@@ -2092,6 +2198,7 @@ object AutomationEngine {
     } catch (e: Exception) { null }
 
     private fun mountHudOverlayIfNeeded(webView: WebView, retry: Int = 0) {
+        if (ownsWebView) return   // a background session has no HUD and no screen
         val parent = webView.parent as? ViewGroup
         if (parent == null) {
             if (retry < 10) {
@@ -2136,3 +2243,6 @@ object AutomationEngine {
         Log.d(TAG, "mountHudOverlayIfNeeded: HUD mounted and brought to front")
     }
 }
+
+/** The one engine instance of the visible browser (tabs, recorder, HUD). Background sessions each get their own [AutomationEngineCore]. */
+object AutomationEngine : AutomationEngineCore()

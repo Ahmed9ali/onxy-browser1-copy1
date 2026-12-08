@@ -56,6 +56,7 @@ fun ScriptDetailScreen(
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
     var headless by remember(scriptId) { mutableStateOf(originalScript.headless) }
     var tempEmail by remember(scriptId) { mutableStateOf(originalScript.tempEmail) }
+    var useOneSecMail by remember(scriptId) { mutableStateOf(originalScript.emailProvider == "1secmail") }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -327,6 +328,15 @@ fun ScriptDetailScreen(
                 checked = tempEmail,
                 onCheckedChange = { tempEmail = it },
             )
+            if (tempEmail) {
+                Spacer(Modifier.height(8.dp))
+                DdgSwitchRow(
+                    title = "Use 1secMail instead of Mail.tm",
+                    subtitle = "Switch the disposable inbox service. Anyone who knows a 1secMail address can read its mail, so use it only for test sign-ups.",
+                    checked = useOneSecMail,
+                    onCheckedChange = { useOneSecMail = it },
+                )
+            }
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -519,6 +529,7 @@ fun ScriptDetailScreen(
                         humanize = humanize,
                         headless = headless,
                         tempEmail = tempEmail,
+                        emailProvider = if (useOneSecMail) "1secmail" else "mailtm",
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
@@ -825,6 +836,27 @@ fun ScriptDetailScreen(
                                 loopTimesIn = step.loopTimes.toString()
                                 stepToEdit = null
                                 showLoopDialog = true
+                            },
+                        )
+                    }
+                    if (step.kind == StepKind.Field) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "Some boxes only start something when tapped (a mobile-number box that opens a confirm dialog). Turn this step into a plain click on the same element:",
+                            color = AutomationTheme.colors.text.secondary, fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        DdgPrimaryButton(
+                            text = "Treat as button (click only)",
+                            onClick = {
+                                val label = step.ariaLabel.ifBlank { step.placeholder }.ifBlank { "Button" }
+                                steps = steps.map {
+                                    if (it.id == step.id) it.copy(
+                                        kind = StepKind.ClickNext, fieldType = "", dataKey = "", customValue = "",
+                                        buttonLabel = label, displayLabel = label,
+                                    ) else it
+                                }
+                                stepToEdit = null
                             },
                         )
                     }

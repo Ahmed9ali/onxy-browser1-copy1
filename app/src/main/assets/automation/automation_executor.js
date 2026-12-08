@@ -103,6 +103,24 @@
     try { el.value = v; return true; } catch (_) { return false; }
   }
 
+  // Scrolls a control into the middle band of the screen (clear of a HUD at either edge) before it is touched, so the page is
+  // seen working and taps land on what is actually visible. Does nothing when it is already there.
+  async function bringIntoView(el) {
+    try {
+      var r = el.getBoundingClientRect(), vh = window.innerHeight || 800;
+      if (r.width === 0 && r.height === 0) return;
+      if (r.top < 0.12 * vh || r.bottom > 0.62 * vh) { el.scrollIntoView({ block: "center", inline: "nearest" }); await sleep(220); }
+    } catch (_) {}
+  }
+  // An input event the way a keyboard makes it (InputEvent with inputType / data): frameworks that look at event.inputType or
+  // event.data, or that only show a value after real input events, ignore a bare Event("input").
+  function fireInput(el, data, inputType) {
+    var w = el.ownerDocument.defaultView, ev;
+    try { ev = new w.InputEvent("input", { bubbles: true, composed: true, inputType: inputType, data: data }); }
+    catch (_) { ev = new w.Event("input", { bubbles: true, composed: true }); }
+    el.dispatchEvent(ev);
+  }
+
   // A readable description of a thrown error: what failed, on which element, and whether it looks like a cross-frame / stale node.
   function describeError(e, el, what) {
     var msg = String((e && e.message) || e);
@@ -1363,6 +1381,7 @@
   }
 
   async function chooseCustom(el, p) {
+    await bringIntoView(el);
     var wanted = String(p.wanted || "");
     if (!wanted) return { ok: false, err: noData(p) };
     var trigger = el;
@@ -1887,6 +1906,7 @@
         if (trig && trig !== el) { el = trig; await ensureEnabled(el); return J(await chooseCustom(el, p)); }
         return J({ ok: false, err: "country-code picker not visible (the phone box is not split yet)" });
       }
+      await bringIntoView(el);
       var isNative = tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
       // a date field that is a button ("Pick a date") opening a calendar
       if (/^dob/.test(p.fieldType || "") && !isNative && !datePart(p)) return J(await fillDateViaPopup(el, p));
@@ -1929,11 +1949,13 @@
         if (shaped) value = shaped;
       }
 
-      setValue(""); dispatch(el, "input");
+      // focus first: a box that only shows or accepts its value after it was focused (floating labels, "touched" state) needs it
+      try { el.focus({ preventScroll: true }); } catch (_) {}
+      setValue(""); fireInput(el, null, "deleteContentBackward");
       if (p.humanize && type !== "date" && type !== "datetime-local" && type !== "month") {
         var cur = "";
-        for (var i = 0; i < value.length; i++) { cur += value[i]; setValue(cur); dispatch(el, "input"); await sleep(50 + Math.random() * 80); }
-      } else { setValue(value); dispatch(el, "input"); }
+        for (var i = 0; i < value.length; i++) { cur += value[i]; setValue(cur); fireInput(el, value[i], "insertText"); await sleep(50 + Math.random() * 80); }
+      } else { setValue(value); fireInput(el, value, "insertText"); }
       dispatch(el, "change");
       if (isDob) {
         // A calendar pop-up that opened on focus (react-datepicker, jQuery UI...): close it with Escape, never Enter
@@ -1957,6 +1979,8 @@
           await sleep(250);
         }
       }
+      // leave the box the way a person does: this is what makes a page commit the value into what it shows
+      if (!isDob) { try { el.blur(); } catch (_) {} await sleep(150); }
       var ok = el.value === value || sameEntered(el.value, value);
       return J(ok ? { ok: true } : { ok: false, err: 'value did not stick (page shows "' + String(el.value).slice(0, 24) + '", wanted "' + String(value).slice(0, 24) + '", input type ' + (type || "text") + ")" });
     } catch (e) { return J({ ok: false, err: describeError(e, el, "fill") }); }

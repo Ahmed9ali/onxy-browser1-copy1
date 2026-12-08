@@ -13,6 +13,8 @@ class EmailVerificationHandler(
 ) {
     private var inbox: TemporaryInbox? = null
     private var createdAt = 0L
+    /** Ids of messages already handed out: a second code box (a second "Request") waits for a NEW message, never the old one. */
+    private val consumed = HashSet<String>()
 
     sealed class LinkResult {
         data class Allowed(val url: String) : LinkResult()
@@ -46,9 +48,10 @@ class EmailVerificationHandler(
         while (System.currentTimeMillis() - started < timeoutMs) {
             polls++
             val hit = provider.listMessages(box).firstOrNull { m ->
-                filter.isNullOrBlank() || m.subject.contains(filter, true) || m.fromAddress.contains(filter, true)
+                m.id !in consumed && (filter.isNullOrBlank() || m.subject.contains(filter, true) || m.fromAddress.contains(filter, true))
             }
             if (hit != null) {
+                consumed.add(hit.id)
                 log("Message \"${hit.subject.take(60)}\" arrived after ${(System.currentTimeMillis() - started) / 1000}s ($polls checks)")
                 return provider.readMessage(box, hit.id)
             }
@@ -78,6 +81,7 @@ class EmailVerificationHandler(
     suspend fun close() {
         val box = inbox ?: return
         inbox = null
+        consumed.clear()
         provider.deleteInbox(box)
         log("Test inbox ${box.address} removed")
     }
