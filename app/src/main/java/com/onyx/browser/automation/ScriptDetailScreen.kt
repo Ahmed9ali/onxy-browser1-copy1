@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import com.onyx.browser.R.drawable
+import org.json.JSONObject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
@@ -54,8 +55,12 @@ fun ScriptDetailScreen(
     var selectedGroups by remember(scriptId) { mutableStateOf(originalScript.groupNames.toSet()) }
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
-    var headless by remember(scriptId) { mutableStateOf(originalScript.headless) }
-    var tempEmail by remember(scriptId) { mutableStateOf(originalScript.tempEmail) }
+    var headlessEnabled by remember(scriptId) { mutableStateOf(originalScript.headlessEnabled) }
+    var parallelRuns by remember(scriptId) { mutableIntStateOf(originalScript.parallelRuns.coerceIn(1, 4)) }
+    var temporaryEmailEnabled by remember(scriptId) { mutableStateOf(originalScript.temporaryEmailEnabled) }
+    var temporaryEmailDomains by remember(scriptId) { mutableStateOf(originalScript.temporaryEmailDomains.joinToString(", ")) }
+    var temporaryEmailTargetHosts by remember(scriptId) { mutableStateOf(originalScript.temporaryEmailTargetHosts.joinToString(", ")) }
+    var verificationLinkHosts by remember(scriptId) { mutableStateOf(originalScript.verificationLinkHosts.joinToString(", ")) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -63,7 +68,14 @@ fun ScriptDetailScreen(
     var stepToEdit by remember { mutableStateOf<RecordedStep?>(null) }
     var showWaitDialog by remember { mutableStateOf(false) }
     var waitInput by remember { mutableStateOf("2") }
-    var waitEditId by remember { mutableStateOf<String?>(null) }   // set while an existing wait step is being edited
+    var showAdvancedDialog by remember { mutableStateOf(false) }
+    var advancedKind by remember { mutableStateOf(StepKind.Click) }
+    var advancedSelector by remember { mutableStateOf("") }
+    var advancedValue by remember { mutableStateOf("") }
+    var advancedCondition by remember { mutableStateOf("exists") }
+    var advancedSkip by remember { mutableStateOf("1") }
+    var advancedTimeout by remember { mutableStateOf("15000") }
+    var advancedMenu by remember { mutableStateOf(false) }
     // Loop dialog (add / edit)
     var showLoopDialog by remember { mutableStateOf(false) }
     var loopEditId by remember { mutableStateOf<String?>(null) }
@@ -315,18 +327,27 @@ fun ScriptDetailScreen(
             )
             Spacer(Modifier.height(8.dp))
             DdgSwitchRow(
-                title = "Headless Mode",
-                subtitle = "Run this script without a visible tab. Recording always stays visible. Saved per script; the hidden execution host is not wired yet, so runs are still visible for now.",
-                checked = headless,
-                onCheckedChange = { headless = it },
+                title = "Run Hidden (Headless-style)",
+                subtitle = "Runs the page in a hidden WebView; recording remains visible. This is not native Chromium headless mode.",
+                checked = headlessEnabled,
+                onCheckedChange = { headlessEnabled = it },
             )
             Spacer(Modifier.height(8.dp))
+            Text("Parallel run limit: $parallelRuns", color = AutomationTheme.colors.text.primary, fontSize = 14.sp)
+            Slider(value = parallelRuns.toFloat(), onValueChange = { parallelRuns = it.toInt().coerceIn(1, 4) }, valueRange = 1f..4f, steps = 2)
+            Text("The global Android safety cap is 2 simultaneous hidden sessions.", color = AutomationTheme.colors.text.secondary, fontSize = 11.sp)
+            Spacer(Modifier.height(12.dp))
             DdgSwitchRow(
-                title = "Temporary e-mail (Mail.tm)",
-                subtitle = "For sites you own or are allowed to test. Every run gets its own disposable inbox: e-mail boxes are filled with its address and boxes of type \"otp\" with the code from the message. The inbox is deleted when the run ends.",
-                checked = tempEmail,
-                onCheckedChange = { tempEmail = it },
+                title = "Temporary QA Email (Mail.tm)",
+                subtitle = "One inbox per run. Only use test domains and target sites you are authorized to test.",
+                checked = temporaryEmailEnabled,
+                onCheckedChange = { temporaryEmailEnabled = it },
             )
+            if (temporaryEmailEnabled) {
+                OutlinedTextField(value = temporaryEmailDomains, onValueChange = { temporaryEmailDomains = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Allowed inbox domains (comma-separated)") }, singleLine = true)
+                OutlinedTextField(value = temporaryEmailTargetHosts, onValueChange = { temporaryEmailTargetHosts = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Allowed QA target hosts (comma-separated)") }, singleLine = true)
+                OutlinedTextField(value = verificationLinkHosts, onValueChange = { verificationLinkHosts = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Allowed verification-link hosts (comma-separated)") }, singleLine = true)
+            }
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -517,8 +538,12 @@ fun ScriptDetailScreen(
                         groupNames = selectedGroups.toList(),
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
-                        headless = headless,
-                        tempEmail = tempEmail,
+                        headlessEnabled = headlessEnabled,
+                        parallelRuns = parallelRuns,
+                        temporaryEmailEnabled = temporaryEmailEnabled,
+                        temporaryEmailDomains = temporaryEmailDomains.split(',').map { it.trim().lowercase().removePrefix("@") }.filter { it.isNotBlank() }.distinct(),
+                        temporaryEmailTargetHosts = temporaryEmailTargetHosts.split(',').map { it.trim().lowercase().removePrefix("www.") }.filter { it.isNotBlank() }.distinct(),
+                        verificationLinkHosts = verificationLinkHosts.split(',').map { it.trim().lowercase().removePrefix("www.") }.filter { it.isNotBlank() }.distinct(),
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
@@ -527,6 +552,55 @@ fun ScriptDetailScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    // Advanced Selenium-style action editor
+    if (showAdvancedDialog) {
+        AlertDialog(
+            onDismissRequest = { showAdvancedDialog = false },
+            title = { Text("Add Advanced Action") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box {
+                        OutlinedButton(onClick = { advancedMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(advancedKind.name) }
+                        DropdownMenu(expanded = advancedMenu, onDismissRequest = { advancedMenu = false }) {
+                            listOf(StepKind.Click, StepKind.Type, StepKind.Key, StepKind.Scroll, StepKind.Drag, StepKind.WaitFor, StepKind.Assert, StepKind.Mouse, StepKind.Condition, StepKind.VerificationLink).forEach { kind ->
+                                DropdownMenuItem(text = { Text(kind.name) }, onClick = { advancedKind = kind; advancedMenu = false })
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = advancedSelector, onValueChange = { advancedSelector = it }, label = { Text("CSS selector (or #id)") }, singleLine = true)
+                    if (advancedKind in setOf(StepKind.Type, StepKind.Key, StepKind.Drag, StepKind.Scroll, StepKind.Mouse, StepKind.Assert, StepKind.Condition)) {
+                        OutlinedTextField(value = advancedValue, onValueChange = { advancedValue = it }, label = { Text(when (advancedKind) { StepKind.Type -> "Text to type"; StepKind.Key -> "Key (Enter, Tab, Escape...)"; StepKind.Drag -> "Target CSS selector"; StepKind.Scroll -> "Direction: up/down/left/right"; StepKind.Mouse -> "Action: hover/click/move"; else -> "Expected text/value" }) }, singleLine = true)
+                    }
+                    if (advancedKind == StepKind.Assert || advancedKind == StepKind.Condition) {
+                        OutlinedTextField(value = advancedCondition, onValueChange = { advancedCondition = it }, label = { Text("Condition: exists / visible / text / equals_text / value / checked / enabled") }, singleLine = true)
+                    }
+                    if (advancedKind == StepKind.Condition) OutlinedTextField(value = advancedSkip, onValueChange = { advancedSkip = it }, label = { Text("Steps to skip when false") }, singleLine = true)
+                    if (advancedKind == StepKind.WaitFor) OutlinedTextField(value = advancedTimeout, onValueChange = { advancedTimeout = it }, label = { Text("Timeout milliseconds") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val p = JSONObject()
+                    if (advancedSelector.isNotBlank()) p.put("selector", advancedSelector.trim())
+                    when (advancedKind) {
+                        StepKind.Type -> p.put("wanted", advancedValue)
+                        StepKind.Key -> p.put("key", advancedValue.ifBlank { "Enter" })
+                        StepKind.Drag -> { p.put("from", advancedSelector.trim()); p.put("to", advancedValue.trim()) }
+                        StepKind.Scroll -> { p.put("direction", advancedValue.ifBlank { "down" }); p.put("amount", 500) }
+                        StepKind.Mouse -> p.put("action", advancedValue.ifBlank { "hover" })
+                        StepKind.Assert, StepKind.Condition -> { p.put("condition", advancedCondition); p.put("expected", advancedValue); if (advancedKind == StepKind.Condition) p.put("skipSteps", advancedSkip.toIntOrNull()?.coerceIn(0, 500) ?: 1) }
+                        else -> Unit
+                    }
+                    if (advancedKind == StepKind.WaitFor) p.put("timeoutMs", advancedTimeout.toLongOrNull()?.coerceIn(250L, 300000L) ?: 15000L)
+                    val label = "${advancedKind.name}: ${advancedSelector.ifBlank { advancedValue }.take(36)}"
+                    steps = steps + RecordedStep(sequenceIndex = steps.size + 1, kind = advancedKind, displayLabel = label, actionParams = p.toString(), retryCount = 2)
+                    showAdvancedDialog = false
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { showAdvancedDialog = false }) { Text("Cancel") } },
+        )
     }
 
     // Rename Dialog
@@ -548,27 +622,20 @@ fun ScriptDetailScreen(
             title = "Wait Time (seconds)",
             value = waitInput,
             onValueChange = { waitInput = it.filter { c -> c.isDigit() }.take(3) },
-            confirmLabel = if (waitEditId != null) "Save" else "Add",
+            confirmLabel = "Add",
             cancelLabel = "Cancel",
             onConfirm = {
                 val secs = (waitInput.toLongOrNull() ?: 2L).coerceIn(1L, 300L)
-                val editId = waitEditId
-                steps = if (editId != null) {
-                    // change the time of the wait step that was tapped; its position and id stay the same
-                    steps.map { if (it.id == editId) it.copy(waitMs = secs * 1000, displayLabel = "Wait ${secs}s") else it }
-                } else {
-                    steps + RecordedStep(
-                        sequenceIndex = steps.size + 1,
-                        kind = StepKind.Wait,
-                        waitMs = secs * 1000,
-                        displayLabel = "Wait ${secs}s",
-                    )
-                }
-                waitEditId = null
+                steps = steps + RecordedStep(
+                    sequenceIndex = steps.size + 1,
+                    kind = StepKind.Wait,
+                    waitMs = secs * 1000,
+                    displayLabel = "Wait ${secs}s",
+                )
                 showWaitDialog = false
                 showAddStepDialog = false
             },
-            onDismiss = { waitEditId = null; showWaitDialog = false },
+            onDismiss = { showWaitDialog = false },
         )
     }
 
@@ -655,7 +722,7 @@ fun ScriptDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             ActionCard(
-                                title = "Clear Site Data (new user)",
+                                title = "Clear Tab Data",
                                 icon = "🧹",
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -664,6 +731,19 @@ fun ScriptDetailScreen(
                                     kind = StepKind.DeleteCookies,
                                     fieldType = "delete_tab",
                                     displayLabel = "Delete Tab Data",
+                                )
+                                showAddStepDialog = false
+                            }
+                            ActionCard(
+                                title = "Clear All Data",
+                                icon = "🔥",
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                steps = steps + RecordedStep(
+                                    sequenceIndex = steps.size + 1,
+                                    kind = StepKind.DeleteCookies,
+                                    fieldType = "delete_all",
+                                    displayLabel = "Delete All Data",
                                 )
                                 showAddStepDialog = false
                             }
@@ -701,6 +781,19 @@ fun ScriptDetailScreen(
                         }
                     }
 
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionCard(title = "Advanced Action", icon = "⚙️", modifier = Modifier.weight(1f)) {
+                            advancedKind = StepKind.Click
+                            advancedSelector = ""
+                            advancedValue = ""
+                            advancedCondition = "exists"
+                            advancedSkip = "1"
+                            advancedTimeout = "15000"
+                            showAddStepDialog = false
+                            showAdvancedDialog = true
+                        }
+                    }
                     Spacer(Modifier.height(24.dp))
 
                     Text(
@@ -825,18 +918,6 @@ fun ScriptDetailScreen(
                                 loopTimesIn = step.loopTimes.toString()
                                 stepToEdit = null
                                 showLoopDialog = true
-                            },
-                        )
-                    }
-                    if (step.kind == StepKind.Wait) {
-                        Spacer(Modifier.height(16.dp))
-                        DdgPrimaryButton(
-                            text = "Change wait time",
-                            onClick = {
-                                waitEditId = step.id
-                                waitInput = (step.waitMs / 1000).coerceIn(1L, 300L).toString()
-                                stepToEdit = null
-                                showWaitDialog = true
                             },
                         )
                     }

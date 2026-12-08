@@ -1,5 +1,5 @@
 /*
- * Automation Scanner (v21 - Robust Field & Custom Dropdown Detection)
+ * Automation Scanner (v23 - Control Semantics & Reliable Selector Detection)
  * ------------------------------------------------------------
  * Fixes:
  *  - Huawei country selector incorrectly detected as Next/button
@@ -32,12 +32,9 @@
     CLICK_SETTLE_POLL_MS: 100
   };
 
-  const originalFocus = HTMLElement.prototype.focus;
-
-  HTMLElement.prototype.focus = function (...args) {
-    if (g.__automation_active) return;
-    return originalFocus.apply(this, args);
-  };
+  // Do not patch HTMLElement.prototype.focus. Blocking focus while automation is
+  // active breaks native inputs, React controlled fields, keyboard navigation,
+  // and custom widgets that depend on focus/blur events.
 
   const RX = {
     otp: /\b(otp|one[-\s]?time\s*(code|password)|2fa|verification\s*code|security\s*code|sms\s*code|auth\s*code)\b/i,
@@ -80,7 +77,6 @@
 
   const CUSTOM_SELECT_SELECTOR = [
     "[role=combobox]",
-    "[role=listbox]",
     "[aria-haspopup=listbox]",
     "[data-type=fydeos_select]",
     ".choose_value",
@@ -123,32 +119,46 @@
     "span"
   ].join(",");
 
+  // Include all user-operable form controls. File inputs are detected (but cannot be
+  // populated by page JavaScript because browsers intentionally protect local files).
   const FIELD_SELECTOR = [
-    "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=file])",
+    "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image])",
     "textarea",
     "select",
     "[role=combobox]",
     "[role=textbox]",
+    "[role=searchbox]",
+    "[role=spinbutton]",
+    "[role=slider]",
+    "[role=checkbox]",
+    "[role=radio]",
+    "[role=switch]",
     "[contenteditable=true]",
     '[contenteditable=""]',
-    ".dd",
-    ".ctl",
-    ".select-trigger",
-    "[data-dropdown]",
-    "[data-select]",
     "[data-type=fydeos_select]",
     ".choose_value",
     "#selectedCountry",
     ".hwid-selectedCountryName",
     "[id*='selectedCountry']",
-    "[aria-haspopup=listbox]",
+    "[aria-haspopup]",
+    "[aria-expanded=true][aria-controls]",
     ".MuiSelect-select",
     ".ant-select-selector",
-    ".react-select__control"
+    ".react-select__control",
+    ".select2-selection",
+    ".choices__inner",
+    "[data-dropdown]",
+    "[data-select]",
+    ".dd",
+    ".ctl",
+    ".select-trigger"
   ].join(",");
 
+  // The recorder marks elements with registered pointer/click handlers in __ddgClicky.
+  // Include those and keyboard-focusable custom controls, but do not classify every
+  // arbitrary div as a button.
   const BUTTON_SELECTOR =
-    "button,a[role=button],input[type=submit],input[type=button],input[type=image],[role=button]:not(a),[onclick]";
+    "button,a[href],a[role=button],input[type=submit],input[type=button],input[type=image],[role=button],[role=menuitem],[onclick],[tabindex]:not([tabindex='-1'])";
 
   let refCounter = 0;
   const elToRef = new WeakMap();
@@ -254,7 +264,7 @@
       !el ||
       !el.isConnected ||
       el.tagName !== "INPUT" ||
-      !/^(checkbox|radio)$/i.test(el.type || "")
+      !/^(checkbox|radio|file)$/i.test(el.type || "")
     ) return false;
 
     try {
@@ -349,17 +359,19 @@
         if (t && !out.includes(t)) out.push(t);
       }
 
-      const lblBy = attr(el, "aria-labelledby");
-
-      if (lblBy) {
-        for (const id of lblBy.split(/\s+/)) {
+      const referencedIds = [attr(el, "aria-labelledby"), attr(el, "aria-describedby")]
+        .filter(Boolean).join(" ");
+      if (referencedIds) {
+        for (const id of referencedIds.split(/\s+/)) {
           const n = el.ownerDocument.getElementById(id);
           if (n) {
-            const t = txt(n);
+            const t = txt(n).slice(0, 160);
             if (t && !out.includes(t)) out.push(t);
           }
         }
       }
+      const ariaDescription = attr(el, "aria-description");
+      if (ariaDescription && !out.includes(ariaDescription)) out.push(ariaDescription);
     } catch (_) {}
 
     return out.join(" ").trim();
@@ -376,6 +388,9 @@
       attr(el, "inputmode"),
       attr(el, "data-testid"),
       attr(el, "data-name"),
+      attr(el, "data-field"),
+      attr(el, "data-label"),
+      attr(el, "aria-description"),
       attr(el, "data-type"),
       attr(el, "ht"),
       findLabel(el)
@@ -415,6 +430,7 @@
     "one-time-code": "otp",
     tel: "phone",
     "tel-national": "phone",
+    "tel-country-code": "countrycode",
     "street-address": "address",
     "address-line1": "address",
     "address-line2": "address",
@@ -443,50 +459,38 @@
     );
   }
 
-  // Which part of a date of birth a control stands for: "dobyear" | "dobmonth" | "dobday" | null.
-  // The old test (/\b(year|birth)\b/ on the label) returned "dobyear" for ANY control whose label contained "birth",
-  // so "Date of birth" boxes and "Birth month" lists were recorded as a year. A part now needs
-  //   (a) the FydeOS widget marker, or
-  //   (b) a birth/dob word AND an explicit year / month / day word in the control's own label,
-  // and a plain text box is never a "part" unless its label names the part.
-  function dobPartOfControl(el) {
-    if (!el || !el.matches) return null;
-
-    const c = combinedLabel(el);
-    const marker = attr(el, "data-type") === "fydeos_select" || el.matches(".choose_value");
-    const birthWord = /\b(birth|born|dob|bday|birthday)\b/i.test(c);
-
-    if (!marker && !birthWord) return null;
-
-    if (/\bmonth\b/i.test(c)) return "dobmonth";
-    if (/\bday\b/i.test(c)) return "dobday";
-    if (/\b(year|yyyy|yob)\b/i.test(c)) return "dobyear";
-
-    // a FydeOS select with no part word keeps its old meaning (year); anything else stays unclassified here
-    return marker ? "dobyear" : null;
-  }
-
   function isFydeosYear(el) {
-    return dobPartOfControl(el) === "dobyear";
+    if (!el) return false;
+    const hint = combinedLabel(el);
+    const autocomplete = attr(el, "autocomplete").toLowerCase();
+    const explicitBirthYear = /\b(birth\s*year|year\s*of\s*birth|dob\s*year|bday[-_ ]?year|yyyy)\b/i.test(hint);
+    const hasBirthContext = /\b(dob|date\s*of\s*birth|birth|birthday|bday)\b/i.test(hint);
+    const genericYearPicker = /\byear\b/i.test(hint) && hasBirthContext &&
+      (attr(el, "data-type") === "fydeos_select" || el.matches(".choose_value"));
+    return autocomplete === "bday-year" || explicitBirthYear || genericYearPicker;
   }
 
   function isCountryCode(el) {
     if (!el) return false;
-
     const role = attr(el, "role").toLowerCase();
-    const value = txt(el);
-
-    if (RX.countrycode.test(combinedLabel(el))) return true;
-
-    if (
-      role === "combobox" &&
-      /^\+\d{1,4}$/.test(value)
-    ) return true;
-
-    if (
-      el.matches("[data-dial-code],[data-phone-code],[data-country-code]")
-    ) return true;
-
+    const value = txt(el).replace(/\s+/g, "");
+    const hint = combinedLabel(el);
+    const tag = (el.tagName || "").toLowerCase();
+    const inputType = (el.type || "").toLowerCase();
+    if (tag === "input" && inputType === "tel" &&
+        !RX.countrycode.test([attr(el, "placeholder"), attr(el, "aria-label"), attr(el, "name"), el.id].join(" "))) {
+      return false;
+    }
+    if (RX.countrycode.test(hint)) return true;
+    if (el.matches("[data-dial-code],[data-phone-code],[data-country-code]")) return true;
+    // A bare +NN control is only a dial-code field when it is a control and is
+    // associated with a nearby telephone input or explicit country-code label.
+    if (/^\+\d{1,4}$/.test(value) && (
+      role === "combobox" ||
+      el.matches("button,[role=button],[tabindex]") ||
+      !!(el.closest("form,[class*=phone i],[class*=tel i]") &&
+        el.closest("form,[class*=phone i],[class*=tel i]").querySelector("input[type=tel],input[autocomplete^=tel]"))
+    )) return true;
     return false;
   }
 
@@ -496,10 +500,10 @@
     // Specific widget identification must take priority over generic button logic.
     if (isHuaweiCountry(el)) return "country";
     if (isCountryCode(el)) return "countrycode";
-    const dobPart = dobPartOfControl(el);
-    if (dobPart) return dobPart;
+    if (isFydeosYear(el)) return "dobyear";
 
-    const ac = attr(el, "autocomplete").toLowerCase().split(/\s+/)[0];
+    const acTokens = attr(el, "autocomplete").toLowerCase().split(/\s+/).filter(Boolean);
+    const ac = acTokens.find(token => Object.prototype.hasOwnProperty.call(AUTOCOMPLETE_MAP, token)) || acTokens[0] || "";
 
     if (ac && AUTOCOMPLETE_MAP[ac]) return AUTOCOMPLETE_MAP[ac];
 
@@ -510,6 +514,15 @@
     if (type === "password") return "password";
     if (type === "email") return "email";
     if (type === "tel") return "phone";
+    if (type === "url") return "website";
+    if (type === "file") return "text"; // detected as a file control; file bytes require a user-approved picker
+    if (type === "search") return "text";
+    if (type === "date" || type === "datetime-local") return "dob";
+    if (type === "checkbox" || type === "radio") {
+      const choiceLabel = combinedLabel(el);
+      if (RX.gender.test(choiceLabel)) return "gender";
+      return "termscheckbox";
+    }
 
     const c = combinedLabel(el);
 
@@ -545,8 +558,10 @@
     if (RX.username.test(c)) return "username";
     if (RX.zip.test(c)) return "zip";
     if (RX.city.test(c)) return "city";
-    if (RX.state.test(c)) return "state";
+    // "Country / Region" must be country, not state. Check it before the
+    // broader state/province/region expression.
     if (RX.country.test(c)) return "country";
+    if (RX.state.test(c)) return "state";
     if (RX.address.test(c)) return "address";
     if (RX.company.test(c)) return "company";
     if (RX.jobtitle.test(c)) return "jobtitle";
@@ -564,9 +579,9 @@
 
     if (
       role === "combobox" ||
-      role === "listbox" ||
       attr(el, "aria-haspopup") === "listbox" ||
       attr(el, "data-type") === "fydeos_select" ||
+      /^listbox$/i.test(attr(el, "aria-haspopup")) ||
       isHuaweiCountry(el) ||
       isCountryCode(el) ||
       el.matches(CUSTOM_SELECT_SELECTOR)
@@ -601,7 +616,7 @@
       if (
         !root ||
         shadowDepth > CFG.MAX_SHADOW_DEPTH ||
-        visitedNodes >= 5000 ||
+        visitedNodes >= 12000 ||
         visitedFrames >= 20
       ) return;
 
@@ -615,7 +630,7 @@
       }
 
       for (const el of nodeList) {
-        if (++visitedNodes >= 5000) break;
+        if (++visitedNodes >= 12000) break;
 
         if (el.shadowRoot && shadowDepth < CFG.MAX_SHADOW_DEPTH) {
           walk(el.shadowRoot, shadowDepth + 1, frameDepth);
@@ -659,12 +674,8 @@
           !el ||
           !el.isConnected ||
           (!isVisible(el) && !isVisuallyHiddenControl(el)) ||
-          isDisabled(el) ||
           seenFields.has(el)
         ) continue;
-
-        if (el.type === "search" || (el.closest && el.closest("[role=search]")))
-          continue;
 
         seenFields.add(el);
 
@@ -675,26 +686,77 @@
 
         let kind;
 
-        if (tag === "select") kind = "native";
-        else if (type === "date" || looksLike === "dob") kind = "date";
+        if (type === "file") kind = "file-upload";
+        else if (tag === "select") kind = "native-select";
+        else if (type === "date" || type === "datetime-local" || looksLike === "dob") kind = "date";
         else if (isCustomSelectTrigger(el)) kind = "custom-select";
         else kind = "native";
 
+        const role = attr(el, "role").toLowerCase();
+        const label = findLabel(el);
+        const form = el.form || (el.closest && el.closest("form"));
+        let optionCount = 0;
+        try {
+          if (tag === "select") optionCount = el.options ? el.options.length : 0;
+          else if (el.getAttribute("aria-controls")) {
+            const list = el.ownerDocument.getElementById(el.getAttribute("aria-controls"));
+            if (list) optionCount = list.querySelectorAll("[role=option],option,li").length;
+          }
+        } catch (_) {}
+        const controlType = type || (el.isContentEditable ? "contenteditable" :
+          role || (tag === "select" ? "select" : tag));
+        const isFile = type === "file";
         fields.push({
           index: fields.length,
           ref,
           tag,
           type,
+          controlType,
+          role,
           kind,
-          name: attr(el, "name") || findLabel(el) || el.id || "",
+          name: attr(el, "name") || label || el.id || attr(el, "aria-label") || "",
+          label,
+          placeholder: attr(el, "placeholder"),
+          ariaLabel: attr(el, "aria-label"),
+          autocomplete: attr(el, "autocomplete"),
+          inputMode: attr(el, "inputmode"),
           looksLike: looksLike || "text",
-          currentValue: el.value || txt(el) || "",
-          required: !!(el.required || attr(el, "aria-required") === "true")
+          currentValue: isFile ? "" : (el.value || txt(el) || ""),
+          required: !!(el.required || attr(el, "aria-required") === "true"),
+          disabled: isDisabled(el),
+          readOnly: !!el.readOnly || attr(el, "aria-readonly") === "true",
+          multiple: !!el.multiple || attr(el, "aria-multiselectable") === "true",
+          contentEditable: !!el.isContentEditable,
+          optionCount,
+          formId: form ? (form.id || "") : "",
+          formName: form ? (form.getAttribute("name") || "") : "",
+          min: attr(el, "min"),
+          max: attr(el, "max"),
+          step: attr(el, "step"),
+          maxLength: typeof el.maxLength === "number" && el.maxLength >= 0 ? el.maxLength : -1,
+          accept: isFile ? attr(el, "accept") : "",
+          detection: {
+            customSelect: isCustomSelectTrigger(el),
+            visuallyHidden: isVisuallyHiddenControl(el),
+            hasAccessibleLabel: !!(label || attr(el, "aria-label") || attr(el, "aria-labelledby")),
+            hasAutocomplete: !!attr(el, "autocomplete")
+          }
         });
       } catch (_) {}
     }
 
     const btnElements = collectAll(document, BUTTON_SELECTOR);
+    // The recorder's event-listener hook catches custom clickable div/span elements
+    // that have no semantic role, tabindex or inline onclick attribute.
+    try {
+      const clicky = g.__ddgClicky;
+      if (clicky && typeof clicky.has === "function") {
+        const all = collectAll(document, "*");
+        for (const candidate of all) {
+          if (clicky.has(candidate) && !btnElements.includes(candidate)) btnElements.push(candidate);
+        }
+      }
+    } catch (_) {}
     const seenButtons = new Set();
     const buttons = [];
 
@@ -712,13 +774,24 @@
         seenButtons.add(el);
 
         const label = (
+          attr(el, "aria-label") ||
+          attr(el, "title") ||
           txt(el) ||
           attr(el, "value") ||
-          attr(el, "aria-label") ||
+          findLabel(el) ||
           ""
         ).trim();
 
         let score = 0;
+        const role = attr(el, "role").toLowerCase();
+        const tagName = (el.tagName || "").toLowerCase();
+        if (role === "button" || role === "menuitem") score += 15;
+        if (tagName === "a" && el.hasAttribute("href")) score += 5;
+        try {
+          const view = el.ownerDocument.defaultView;
+          if (view && view.getComputedStyle(el).cursor === "pointer") score += 5;
+        } catch (_) {}
+        try { if (g.__ddgClicky && g.__ddgClicky.has(el)) score += 15; } catch (_) {}
 
         if ((el.type || "").toLowerCase() === "submit") score += 50;
         if (el.tagName.toLowerCase() === "button") score += 10;
@@ -736,6 +809,20 @@
     buttons.sort((a, b) => b.score - a.score);
 
     const bestBtn = buttons[0] || null;
+    const links = [];
+    const seenLinks = new Set();
+    for (const el of collectAll(document, "a[href],[role=link]")) {
+      try {
+        if (!el.isConnected || !isVisible(el) || seenLinks.has(el)) continue;
+        seenLinks.add(el);
+        links.push({
+          ref: getRef(el),
+          label: (attr(el, "aria-label") || attr(el, "title") || txt(el)).slice(0, 120),
+          href: attr(el, "href") || "",
+          target: attr(el, "target") || ""
+        });
+      } catch (_) {}
+    }
 
     sendToBridge(fields);
 
@@ -744,7 +831,7 @@
       title: document.title || "",
       fields,
       buttons,
-      links: [],
+      links,
       actionButtonRef: bestBtn ? bestBtn.ref : "",
       actionButtonName: bestBtn ? bestBtn.label : "",
       captchaDetected: false,
@@ -752,7 +839,14 @@
       cookieBannerPresent: false,
       scanMeta: {
         sameOriginFramesIncluded: true,
-        openShadowRootsIncluded: true
+        openShadowRootsIncluded: true,
+        closedShadowRootsAccessible: false,
+        crossOriginFramesAccessible: false,
+        scannedControlCount: fields.length,
+        scannedActionCount: buttons.length,
+        scannedLinkCount: links.length,
+        disabledControlsIncluded: true,
+        searchFieldsIncluded: true
       },
       errorMessages: []
     };
@@ -846,70 +940,83 @@
 
   function findMatchingOption(candidates, target, type) {
     const wanted = normalizeText(target);
-    const wantedCode = normalizeCode(target);
+    const wantedCode = normalizeCode(target).replace(/^\+/, "");
+    if (!wanted) return null;
 
-    // Exact visible text/data matches first.
-    let chosen = candidates.find(el => {
+    function optionLabel(el) {
+      return normalizeText(getOptionText(el));
+    }
+
+    function dialCode(el) {
+      const explicit = [
+        attr(el, "data-dial-code"),
+        attr(el, "data-phone-code"),
+        attr(el, "data-country-code"),
+        attr(el, "data-code")
+      ].find(Boolean);
+      if (explicit) return normalizeCode(explicit).replace(/^\+/, "");
+
+      const source = getOptionText(el);
+      const plusCodes = source.match(/\+\s*\d{1,4}\b/g) || [];
+      if (plusCodes.length === 1) return normalizeCode(plusCodes[0]).replace(/^\+/, "");
+      const bare = source.match(/^\s*(\d{1,4})\s*$/);
+      if (bare) return bare[1];
+      const nums = source.match(/\d+/g) || [];
+      return nums.length === 1 && nums[0].length <= 4 ? nums[0] : "";
+    }
+
+    function chooseBest(matches) {
+      if (!matches.length) return null;
+      // Prefer the smallest matching node. This avoids clicking a menu/list
+      // container when a nested option row contains the same visible text.
+      matches.sort((a, b) => {
+        const al = txt(a).length || getOptionText(a).length;
+        const bl = txt(b).length || getOptionText(b).length;
+        const aSemantic = a.matches("[role=option],[role=menuitem],li,button,[data-value],[data-country],.MuiMenuItem-root,.ant-select-item-option,.hwid-country-item");
+        const bSemantic = b.matches("[role=option],[role=menuitem],li,button,[data-value],[data-country],.MuiMenuItem-root,.ant-select-item-option,.hwid-country-item");
+        if (aSemantic !== bSemantic) return aSemantic ? -1 : 1;
+        return al - bl;
+      });
+      return matches[0];
+    }
+
+    // Exact visible text or explicit value attributes first.
+    let matches = candidates.filter(el => {
       const text = normalizeText(txt(el));
       const data = normalizeText(attr(el, "data-value"));
       const country = normalizeText(attr(el, "data-country"));
       const code = normalizeText(
-        attr(el, "data-code") ||
-        attr(el, "data-dial-code") ||
-        attr(el, "data-phone-code") ||
-        attr(el, "data-country-code")
+        attr(el, "data-code") || attr(el, "data-dial-code") ||
+        attr(el, "data-phone-code") || attr(el, "data-country-code")
       );
-
-      return (
-        text === wanted ||
-        data === wanted ||
-        country === wanted ||
-        code === wanted
-      );
+      return text === wanted || data === wanted || country === wanted || code === wanted;
     });
-
+    let chosen = chooseBest(matches);
     if (chosen) return chosen;
 
-    // Country calling-code matching: +91, 91, India (+91).
     if (type === "countrycode") {
-      chosen = candidates.find(el => {
-        const combined = getOptionText(el);
-        const optionCode = normalizeCode(combined);
-        return wantedCode && optionCode.includes(wantedCode);
-      });
-
+      // Exact dial-code token matching prevents +91 from matching +919 or +191.
+      if (wantedCode) {
+        matches = candidates.filter(el => dialCode(el) === wantedCode);
+        chosen = chooseBest(matches);
+        if (chosen) return chosen;
+      }
+      // Country names may be stored in the country-code data pool.
+      matches = candidates.filter(el => optionLabel(el) === wanted);
+      chosen = chooseBest(matches);
       if (chosen) return chosen;
     }
 
-    // Exact normalized text match.
-    chosen = candidates.find(el =>
-      normalizeText(getOptionText(el)) === wanted
-    );
-
+    matches = candidates.filter(el => optionLabel(el) === wanted);
+    chosen = chooseBest(matches);
     if (chosen) return chosen;
 
-    // Partial text matching last to reduce accidental wrong selections.
-    chosen = candidates.find(el =>
-      normalizeText(getOptionText(el)).includes(wanted)
-    );
-
-    return chosen || null;
+    // Partial matches are last and still choose the shortest candidate.
+    matches = candidates.filter(el => optionLabel(el).includes(wanted));
+    return chooseBest(matches);
   }
 
-  // __automation_active makes the page's focus() a no-op and pauses the mutation-driven re-scan while fields are filled.
-  // It used to be switched on and never off again: after the first fill every focus() call on the page was swallowed and no
-  // later scan ever ran (detection of the next element failed). It is now always released, even when a fill throws.
   async function fillFields(fieldsJson, optsJson) {
-    g.__automation_active = true;
-    try {
-      return await fillFieldsInner(fieldsJson, optsJson);
-    } finally {
-      g.__automation_active = false;
-      try { scheduleScan(); } catch (_) {}
-    }
-  }
-
-  async function fillFieldsInner(fieldsJson, optsJson) {
     g.__automation_active = true;
 
     const items = JSON.parse(fieldsJson || "[]");
@@ -1086,9 +1193,10 @@
     let trigger = el;
 
     if (isHuaweiCountry(el)) {
-      trigger =
-        el.closest("button,[role=button],[onclick],.hwid-countryWidthFix") ||
-        el;
+      const interactiveAncestor = el.closest("button,[role=button],[onclick],[tabindex]:not([tabindex='-1'])");
+      const interactiveChild = el.querySelector && el.querySelector("button,[role=button],[onclick],[tabindex]:not([tabindex='-1'])");
+      const countryWrapper = el.closest(".hwid-countryWidthFix,[class*='country' i]");
+      trigger = interactiveAncestor || interactiveChild || countryWrapper || el;
     } else if (!el.matches(
       "button,[role=combobox],[aria-haspopup],[data-type=fydeos_select],.choose_value,.MuiSelect-select,.ant-select-selector,.react-select__control"
     )) {

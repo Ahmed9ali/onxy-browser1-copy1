@@ -1,5 +1,5 @@
 /*
- * Automation Recorder v31
+ * Automation Recorder v32
  *
  * v31: tap-vs-swipe is decided by the FINGER only (moved > MOVE_PX, lifted far away, or browser took over the pan).
  *      Page / element scrolling never cancels a tap by itself, so auto carousels, marquees, scroll-linked pages and
@@ -419,72 +419,20 @@
     return false;
   }
   function selectIsDialSafe(el) { try { return el.tagName === "SELECT" && selectIsDial(el); } catch (_) { return false; } }
-  // v33: rows of a list that just opened next to / under [opener]: "country" (names), "countryCode" (+NN) or "" (anything else)
-  function sniffListType(opener) {
-    const rect = opener.getBoundingClientRect();
-    const texts = [];
-    const nodes = document.querySelectorAll("[role=option],[role=menuitem],li,[class*='option' i],[class*='item' i],[class*='country' i]");
-    for (let i = 0; i < nodes.length && i < 1500 && texts.length < 60; i++) {
-      const n = nodes[i];
-      if (opener.contains(n) || n.querySelector("li,[role=option]")) continue;
-      const r = n.getBoundingClientRect();
-      if (r.width < 40 || r.height < 14 || r.bottom < 0 || r.top > window.innerHeight) continue;
-      if (r.top < rect.top - 4 && !insidePopup(n)) continue;
-      const t = (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim();
-      if (t && t.length <= 60) texts.push(t);
-    }
-    if (texts.length < 4) return "";
-    let dial = 0, names = 0;
-    for (const t of texts) {
-      if (/\+\s?\d{1,4}\b/.test(t)) dial++;
-      const low = t.replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\([^)]*\)/g, " ").replace(/\+\s*\d+/g, " ").replace(/[^\p{L}\s.'-]/gu, " ").replace(/\s+/g, " ").trim().toLowerCase();
-      if (COUNTRY_NAMES.has(low)) names++;
-    }
-    if (dial >= Math.max(4, texts.length * 0.5)) return "countryCode";
-    if (names >= Math.max(4, texts.length * 0.4)) return "country";
-    return "";
-  }
-  // v34: is [el] a row of the list that [opener] opened? (inside an option / menu item / list box that is on screen, or inside
-  // the rectangle those rows cover). A button elsewhere on the page ("Continue", "Start now") is never part of the list.
-  function inOpenList(opener, el) {
-    try {
-      if (!opener || !el || opener.contains(el)) return false;
-      for (let q = el, d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) {
-        const role = (q.getAttribute("role") || "").toLowerCase();
-        if (/^(option|menuitem|menuitemradio|listbox|menu|treeitem)$/.test(role) || q.tagName === "LI") return true;
-        if (typeof q.className === "string" && /(^|[\s_-])(option|dropdown-item|menu-item|list-item|country-item|select__option|result-item)([\s_-]|$)/i.test(q.className)) return true;
-      }
-      const ar = el.getBoundingClientRect();
-      const cx = ar.left + ar.width / 2, cy = ar.top + ar.height / 2;
-      const rows = document.querySelectorAll("[role=option],[role=menuitem],li");
-      let l = 1e9, t = 1e9, r = -1, b = -1, n = 0;
-      for (let i = 0; i < rows.length && i < 800; i++) {
-        const x = rows[i]; if (opener.contains(x)) continue;
-        const rr = x.getBoundingClientRect(); if (rr.width < 30 || rr.height < 12 || rr.bottom < 0 || rr.top > window.innerHeight) continue;
-        l = Math.min(l, rr.left); t = Math.min(t, rr.top); r = Math.max(r, rr.right); b = Math.max(b, rr.bottom); n++;
-      }
-      return n >= 3 && cx >= l - 4 && cx <= r + 4 && cy >= t - 4 && cy <= b + 4;
-    } catch (_) { return false; }
-  }
   function nearPhoneInput(el) {
     let cur = el.parentElement;
-    const dialText = dialOnly((el.innerText || el.textContent || "").trim());
     for (let d = 0; cur && d < 4; d++, cur = cur.parentElement) {
-      // a trigger that shows just "+91" is a code picker whenever ANY ordinary box sits beside it (Binance: the box has no phone attributes)
-      if (dialText && cur.querySelector("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='password'])")) return true;
       if (cur.querySelector("input[type='tel'],input[autocomplete^='tel'],input[name*='phone' i],input[name*='mobile' i],input[placeholder*='phone' i],input[placeholder*='mobile' i]")) return true;
     }
     return false;
   }
 
-  // "Email/Mobile (without country code)": the words only tell what NOT to type, they are not the country-code picker
-  const NOT_CC = /\(?\b(?:without|excluding|exclude|no|not\s+including|minus)\s+(?:the\s+)?(?:country|area|dial(?:l?ing)?|international)\s*(?:calling\s*)?(?:code|prefix)\)?/gi;
   function classifyCore(el, own, context, freshContext) {
-    own = String(own || "").replace(NOT_CC, " "); context = String(context || "").replace(NOT_CC, " "); freshContext = String(freshContext || "");
     const tag = (el.tagName || "").toLowerCase();
     const type = (el.type || "").toLowerCase();
     const role = (el.getAttribute("role") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+    const acTokens = ac.split(/\s+/).filter(Boolean);
     const c = (own + " " + context + " " + freshContext).replace(/\s+/g, " ").trim();
 
     const ownText = (el.innerText || el.textContent || el.value || "").replace(/\s+/g, " ").trim();
@@ -499,15 +447,15 @@
     if (dpart === "month") return "dobMonth";
     if (dpart === "day") return "dobDay";
     if (dpart === "year") return "dobYear";
+    const structuralPart = tag === "select" ? selectShape(el) : "";
+    const explicitDobContext = /\b(birth|dob|born|date of birth|birthday|bday)\b/i.test(c);
+    if (structuralPart && explicitDobContext) {
+      if (structuralPart === "year") return "dobYear";
+      if (structuralPart === "month") return "dobMonth";
+      if (structuralPart === "day") return "dobDay";
+    }
     const hasPhoneSibling = !!(el.parentElement && el.parentElement.querySelector("input[type='tel'],input[autocomplete^='tel'],input[name*='phone' i]"));
     const isTextInput = tag === "input" || tag === "textarea";
-    // a (read-only) box that only holds a dial code: "+91"
-    if (isTextInput && type !== "password" && /^\+\s?\d{1,4}$/.test(String(el.value || "").trim())) {
-      // "+7" pre-filled in the real phone box (placeholder "+7 000 000 00 00", type=tel, label "Phone") is the number, not a code picker
-      const ph = String(el.getAttribute("placeholder") || "");
-      const phoneBox = type === "tel" || /\d[\d\s()\-]{6,}/.test(ph) || /\b(phone|mobile|tel|number)\b/i.test(own + " " + ph);
-      if (!phoneBox || el.readOnly) return "countryCode";
-    }
     if (!isTextInput && role === "combobox" && dialOnly(ownText) && (/\b(phone|mobile|tel)\b/.test(context + " " + own) || hasPhoneSibling)) return "countryCode";
     if (!isTextInput && dialOnly(ownText) && nearPhoneInput(el)) return "countryCode";
     if (tag === "select" && selectIsDial(el)) return "countryCode";
@@ -520,29 +468,25 @@
       if ((type === "email" || /\be\s?mail\b/.test(ownW)) && !/\bpassword\b/.test(ownW) &&
           /\b(confirm(?:ation)?|re\s?type|re\s?enter|repeat|verify|again)\b/.test(ownW)) return "confirmEmail";
     }
-    {
-      // autocomplete="username" (Binance, Google...) holds an e-mail / phone: the visible label decides, never "full name"
-      const lab0 = (() => { try { return getLabel(el) || ""; } catch (_) { return ""; } })();
-      const lw = (lab0 + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "")).toLowerCase();
-      if (isTextInput && /\be-?mail\b/.test(lw) && /\b(phone|mobile|tel|number)\b/.test(lw)) return "emailMobile";
-      if (isTextInput && ac.includes("username") && !/\b(first|last|full|given|family|sur)\s*name\b/.test(lw)) {
-        if (/\be-?mail\b/.test(lw)) return "email";
-        if (/\b(phone|mobile|tel)\b/.test(lw)) return "phone";
-        return "username";
-      }
-    }
     if (ac) {
+      // Specific autocomplete tokens must be checked before broad substring
+      // checks: tel-country-code contains "tel", and bday-year contains "bday".
+      if (acTokens.indexOf("tel-country-code") !== -1) return "countryCode";
+      if (acTokens.indexOf("bday-year") !== -1) return "dobYear";
+      if (acTokens.indexOf("bday-month") !== -1) return "dobMonth";
+      if (acTokens.indexOf("bday-day") !== -1) return "dobDay";
       if (ac.includes("email")) return "email";
       if (ac.includes("tel")) return "phone";
       if (ac.includes("name")) {
         if (ac.includes("given")) return "firstName";
         if (ac.includes("family")) return "lastName";
+        if (ac.includes("additional")) return "middleName";
         return "fullName";
       }
       if (ac.includes("street")) return "address";
       if (ac.includes("postal")) return "zip";
       if (ac.includes("country")) return "country";
-      if (ac.includes("bday")) return "dob";
+      if (acTokens.indexOf("bday") !== -1) return "dob";
     }
     if (type === "email") return "email";
     if (type === "tel") return "phone";
@@ -551,21 +495,9 @@
       // Leave those UNASSIGNED so the person names them, instead of calling them password / password 2.
       if (!/\b(password|passcode|passwd|pwd|pass\s*word)\b/.test(own) && ac.indexOf("password") === -1 &&
           /\b(card|account|acct|ssn|social\s*security|security\s*code|cvv|cvc|cid|pin|iban|routing|passport|licen[cs]e|tax\s*id|national\s*id|id\s*number|member(?:ship)?|policy|digits|answer)\b/.test(own)) return "unknown";
-      // "Confirm password" / "Re-enter password" / "Repeat password": the box that repeats the one above it
-      if (/\b(confirm|re-?\s?enter|re-?\s?type|repeat|verify|again)\b/.test(own + " " + context)) return "confirmPassword";
       return "password";
     }
     if (type === "date") return "dob";
-    // v33: an e-mail box is an e-mail box, whatever its class / name / id say ("name" in "email-name" made it a full name)
-    if (isTextInput && (type === "email" || ac === "email" || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("placeholder") || "") || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("aria-label") || ""))) return "email";
-    {
-      // the visible label / placeholder decides before class names and name="" attributes do
-      let lab = ""; try { lab = (getLabel(el) || ""); } catch (_) {}
-      const labelish = (lab + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "")).toLowerCase();
-      if (isTextInput && /\be-?mail\b/.test(labelish) && /\b(phone|mobile|tel|number)\b/.test(labelish)) return "emailMobile";
-      if (isTextInput && /\be-?mail\b/.test(labelish) && !/\bname\b/.test(labelish)) return "email";
-    }
-    if (isTextInput && /\be-?mail\s*(?:\/|\||or|and)\s*(?:mobile|phone|tel)|(?:mobile|phone|tel)\s*(?:\/|\||or)\s*e-?mail/i.test(own + " " + context)) return "emailMobile";
     if (/\b(user\s*name|username|user\s*id|userid|login\s*name|screen\s*name)\b/.test(own) && !/\b(e-?mail|password|phone)\b/.test(own)) return "username";
     if (freshContext === "countryCode" ||
         /\b(country\s*(calling\s*)?code|calling\s*code|dial(?:ling)?\s*code|phone\s*code|international\s*prefix)\b/.test(c) ||
@@ -701,7 +633,8 @@
     const buttonLike = tag === "button" || tag === "a" || role === "button" ||
       (tag === "input" && CLICK_INPUT_TYPES.indexOf(type) !== -1);
     const pickerish = role === "combobox" || role === "listbox" || el.hasAttribute("aria-haspopup") ||
-      el.hasAttribute("aria-expanded") && /\b(country|code|select|dial)\b/.test(ownAll);
+      el.hasAttribute("aria-expanded") && /\b(country|code|select|dial)\b/.test(ownAll) ||
+      isCustomSelectLike(el);
     // popups that really are option lists. A plain dialog/modal is NOT one: every control in a login modal used to
     // inherit the last picker's type from it.
     const listPopup = el.closest && el.closest("[role='listbox'],[role='menu'],[data-radix-popper-content-wrapper],.MuiPopover-root,.MuiMenu-paper,.ant-select-dropdown,.react-select__menu");
@@ -871,7 +804,11 @@
 
   function isCustomSelectLike(el) {
     if (!el || el.nodeType !== 1) return false;
-    return el.matches("[role='combobox'],[aria-haspopup='listbox'],[data-type='fydeos_select'],.choose_value,#selectedCountry,.hwid-selectedCountryName,[id*='selectedCountry'],.MuiSelect-select,.ant-select-selector,.react-select__control");
+    try {
+      return el.matches(
+        "[role='combobox'],[aria-haspopup],[aria-expanded][aria-controls],[data-type='fydeos_select'],.choose_value,#selectedCountry,.hwid-selectedCountryName,[id*='selectedCountry'],.MuiSelect-select,.ant-select-selector,.react-select__control,.select2-selection,.choices__inner,[data-dropdown],[data-select],.select-trigger,.dd,.ctl"
+      );
+    } catch (_) { return false; }
   }
 
   function hasWidgetSemantics(el) {
@@ -1053,11 +990,16 @@
         if ((el.matches(INTERACTIVE) || hasWidgetSemantics(el)) && !containerish(el)) {
           actual = el;
           if (el.id === "selectedCountry" || /hwid-selectedCountryName/i.test(String(el.className || ""))) {
-            let owner = el.parentElement;
-            for (let d = 0; owner && d < 3; d++, owner = owner.parentElement) {
+            const interactive = el.closest("button,[role='button'],[onclick],[tabindex]:not([tabindex='-1'])");
+            const countryWrapper = el.closest(".hwid-countryWidthFix,[class*='country' i]");
+            let pointerAncestor = null;
+            for (let owner = el.parentElement, d = 0; owner && d < 4; d++, owner = owner.parentElement) {
               const st = getComputedStyle(owner);
-              if (st.cursor === "pointer" || owner.hasAttribute("onclick") || owner.getAttribute("role") === "button") { actual = owner; break; }
+              if (st.cursor === "pointer" || owner.hasAttribute("onclick") || owner.getAttribute("role") === "button") {
+                pointerAncestor = owner; break;
+              }
             }
+            actual = interactive || pointerAncestor || countryWrapper || el;
           }
           break;
         }
@@ -1291,13 +1233,14 @@
       // v31: a custom (non-native) drop-down with no data type of its own ("Expertise": Beginner / Intermediate / Expert)
       let customChoice = false;
       if (!wheel && !isChoice && tag !== "select" && !isTextField(actual) && !dialTrigger && (inferredType === "text" || inferredType === "unknown" || inferredType === "") &&
-          (role === "combobox" || /^(listbox|true)$/i.test(actual.getAttribute("aria-haspopup") || "") || isCustomSelectLike(actual)) &&
-          !/\b(menu|navigation|nav|toggle|hamburger|more|options?\s*menu|account)\b/i.test((actual.getAttribute("aria-label") || "") + " " + (actual.getAttribute("class") || "")) && actual.getAttribute("aria-haspopup") !== "menu") {
+          (role === "combobox" || actual.hasAttribute("aria-haspopup") || isCustomSelectLike(actual) || actual.hasAttribute("aria-expanded"))) {
         isChoice = true; customChoice = true;
       }
       // a row of the list that choice just opened is the answer, not a new step
       if (!wheel && !isChoice && lastChoiceEl && lastChoiceEl !== actual && now - lastChoiceAt < 20000 && tag !== "input" && tag !== "select" && !isTextField(actual)) {
-        if (inOpenList(lastChoiceEl, actual)) { ignore("IGNORED (" + src + "): an option of the list just opened", actual); return; }
+        let belowC = false;
+        try { const pr = lastChoiceEl.getBoundingClientRect(), ar = actual.getBoundingClientRect(); belowC = ar.top >= pr.top - 4 && ar.top - pr.bottom < 700; } catch (_) {}
+        if (insidePopup(actual) || belowC) { ignore("IGNORED (" + src + "): an option of the list just opened", actual); return; }
       }
       if (isChoice) { lastChoiceEl = actual; lastChoiceAt = now; }
       if (isChoice) inferredType = "choice";
@@ -1313,7 +1256,9 @@
         if (lastPickerEl === actual && now - lastPickerAt < 20000) { ignore("IGNORED (" + src + "): same picker tapped again", actual); return; }
         // a row of the list this picker just opened (same kind of field again, inside the list or right under the picker): the choice, not a new field
         if (lastPickerEl && lastPickerEl !== actual && lastPickerType === inferredType && now - lastPickerAt < 20000 && tag !== "input" && tag !== "select" && role !== "combobox" && !actual.hasAttribute("aria-haspopup")) {
-          if (inOpenList(lastPickerEl, actual)) {
+          let below = false;
+          try { const pr = lastPickerEl.getBoundingClientRect(), ar = actual.getBoundingClientRect(); below = ar.top >= pr.top - 4 && ar.top - pr.bottom < 700; } catch (_) {}
+          if (insidePopup(actual) || below) {
             lastPickedText = (actual.innerText || actual.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
             ignore("IGNORED (" + src + "): an option of the list just opened", actual); return;
           }
@@ -1412,26 +1357,6 @@
       S.pending.set(payload.seq, { el: actual, label: payload.displayLabel || tag });
       if (S.pending.size > 30) S.pending.delete(S.pending.keys().next().value);
       sendToBridge(payload, actual);
-
-      // v33: a tap on a plain button / box that then opens a list of countries or dial codes (Bybit "Location", eBay flag) was
-      // the COUNTRY / COUNTRY CODE picker: turn the step into that field, and ignore the rows tapped inside the list
-      if (!wheel && !isChoice && !isTextField(actual) && tag !== "select" && !isDatePart && kind === "ClickNext") {
-        const opener = actual;
-        const check = function (attempt) {
-          try {
-            const t = sniffListType(opener);
-            if (t) {
-              const upd = { kind: "Update", op: "retype", fieldType: t, cssSelector: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth, seq: ++S.seq };
-              S.pending.set(upd.seq, { el: opener, label: "retype " + t });
-              sendToBridge(upd, opener);
-              lastPickerEl = opener; lastPickerAt = Date.now(); lastPickerType = t;
-              lastChoiceEl = opener; lastChoiceAt = Date.now();
-              lastFieldContext = t; lastFieldContextAt = Date.now();
-            } else if (attempt < 3) setTimeout(function () { check(attempt + 1); }, 600);
-          } catch (_) {}
-        };
-        setTimeout(function () { check(1); }, 500);
-      }
 
       // the option is picked AFTER the tap: tell the step what was chosen
       if (isChoice) {
