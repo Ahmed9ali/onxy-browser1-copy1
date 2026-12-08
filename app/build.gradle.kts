@@ -211,7 +211,6 @@ dependencies {
 
     // ML Kit Barcode Scanning (for QR code scanner)
     implementation(libs.mlkit.barcode.scanning)
-    implementation(libs.mlkit.text.recognition)
 
     // AndroidX WorkManager (Periodic Silent Background Filter Sync)
     implementation(libs.androidx.work.runtime.ktx)

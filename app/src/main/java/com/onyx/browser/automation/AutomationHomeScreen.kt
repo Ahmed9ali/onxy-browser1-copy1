@@ -116,15 +116,6 @@ fun AutomationHomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
-            QuickActionCard(
-                title = "Run Dashboard",
-                subtitle = "Live run status, progress and errors",
-                iconRes = drawable.ic_automation_24,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onViewLogsClick,
-            )
-
             Spacer(Modifier.height(24.dp))
 
             // Pinned & Recent Groups

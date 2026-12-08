@@ -3,11 +3,7 @@ package com.onyx.browser.automation
 import org.json.JSONObject
 import java.util.UUID
 
-enum class StepKind {
-    Field, Wait, CaptchaWait, ClickNext, DeleteCookies, Loop, LoopStart, LoopEnd,
-    /** Explicit Selenium-style actions used by imported/advanced scripts. */
-    Click, Type, Key, Scroll, Drag, WaitFor, Assert, Mouse, Condition, VerificationLink
-}
+enum class StepKind { Field, Wait, CaptchaWait, ClickNext, DeleteCookies, Loop, LoopStart, LoopEnd }
 
 data class RecordedStep(
     val id: String = UUID.randomUUID().toString(),
@@ -37,11 +33,6 @@ data class RecordedStep(
 
     val waitMs: Long = 0L,
     val buttonLabel: String = "",
-    /** JSON object with action-specific options (selector, key, direction, coordinates, condition, etc.). */
-    val actionParams: String = "{}",
-    /** Retry budget for recoverable action failures. */
-    val retryCount: Int = 2,
-    val timeoutMs: Long = 15_000L,
     val verified: Boolean = true,
     val addedAt: Long = System.currentTimeMillis(),
 ) {
@@ -74,9 +65,6 @@ data class RecordedStep(
         put("loopTimes", loopTimes)
         put("waitMs", waitMs)
         put("buttonLabel", buttonLabel)
-        put("actionParams", actionParams)
-        put("retryCount", retryCount)
-        put("timeoutMs", timeoutMs)
         put("verified", verified)
         put("addedAt", addedAt)
     }
@@ -104,9 +92,6 @@ data class RecordedStep(
             loopTimes = json.optInt("loopTimes", 1),
             waitMs = json.optLong("waitMs", 0L),
             buttonLabel = json.optString("buttonLabel"),
-            actionParams = json.optString("actionParams", "{}"),
-            retryCount = json.optInt("retryCount", 2).coerceIn(0, 10),
-            timeoutMs = json.optLong("timeoutMs", 15_000L).coerceIn(250L, 300_000L),
             verified = json.optBoolean("verified", true),
             addedAt = json.optLong("addedAt", System.currentTimeMillis()),
         )
@@ -117,7 +102,7 @@ object FieldTypeMapper {
     data class Option(val canonical: String, val label: String)
 
     val assignOptions: List<Option> = listOf(
-        Option("email", "Email"), Option("confirmemail", "Confirm Email"),
+        Option("email", "Email"), Option("emailmobile", "Email/Mobile"), Option("confirmemail", "Confirm Email"),
         Option("password", "Password"), Option("confirmpassword", "Confirm Password"),
         Option("phone", "Phone"), Option("confirmphone", "Confirm Phone"),
         Option("firstname", "First Name"), Option("middlename", "Middle Name"),
@@ -137,7 +122,7 @@ object FieldTypeMapper {
     )
 
     private val looksLikeToCanonical: Map<String, String> = mapOf(
-        "email" to "email", "confirmemail" to "confirmemail",
+        "email" to "email", "emailmobile" to "emailmobile", "confirmemail" to "confirmemail",
         "password" to "password", "confirmpassword" to "confirmpassword",
         "username" to "username", "firstname" to "firstname", "middlename" to "middlename",
         "lastname" to "lastname", "nickname" to "nickname", "fullname" to "fullname",

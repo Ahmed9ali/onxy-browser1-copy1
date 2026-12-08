@@ -527,10 +527,6 @@
             </intent-filter>
         </receiver>
 
-        <service
-            android:name=".automation.AutomationKeepAliveService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
     </application>
 
 

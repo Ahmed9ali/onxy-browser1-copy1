@@ -42,7 +42,6 @@ sealed interface AutomationScreen {
     data class GroupDetail(val groupName: String) : AutomationScreen
     
     object MyScripts : AutomationScreen
-    object Dashboard : AutomationScreen
     data class ScriptDetail(val scriptId: String) : AutomationScreen
     
     object CreateAutomation : AutomationScreen
@@ -74,7 +73,6 @@ fun AutomationNavHost(
                 is AutomationScreen.GenerateData -> current = AutomationScreen.AddData((current as AutomationScreen.GenerateData).type)
                 
                 AutomationScreen.MyScripts -> current = AutomationScreen.Home
-                AutomationScreen.Dashboard -> current = AutomationScreen.Home
                 is AutomationScreen.ScriptDetail -> current = AutomationScreen.MyScripts
                 
                 AutomationScreen.CreateAutomation -> current = AutomationScreen.Home
@@ -95,7 +93,7 @@ fun AutomationNavHost(
                 onAddDataClick = { current = AutomationScreen.AddData(DataGroupType.RECURRING) },
                 onMyScriptsClick = { current = AutomationScreen.MyScripts },
                 onGroupClick = { name -> current = AutomationScreen.GroupDetail(name) },
-                onViewLogsClick = { current = AutomationScreen.Dashboard },
+                onViewLogsClick = { current = AutomationScreen.MyData },
             )
 
             AutomationScreen.MyData -> MyDataScreen(
@@ -138,8 +136,6 @@ fun AutomationNavHost(
                 onBack = { current = AutomationScreen.Home },
                 onScriptClick = { current = AutomationScreen.ScriptDetail(it) }
             )
-
-            AutomationScreen.Dashboard -> AutomationDashboardScreen(onBack = { current = AutomationScreen.Home })
             
             is AutomationScreen.ScriptDetail -> ScriptDetailScreen(
                 scriptId = screen.scriptId,
