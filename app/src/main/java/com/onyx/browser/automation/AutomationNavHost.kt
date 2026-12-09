@@ -141,7 +141,8 @@ fun AutomationNavHost(
 
             AutomationScreen.MyScripts -> MyScriptsScreen(
                 onBack = { current = AutomationScreen.Home },
-                onScriptClick = { current = AutomationScreen.ScriptDetail(it) }
+                onScriptClick = { current = AutomationScreen.ScriptDetail(it) },
+                onOpenSessions = { current = AutomationScreen.Sessions },
             )
             
             is AutomationScreen.ScriptDetail -> ScriptDetailScreen(

@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.SSLException
 import java.security.SecureRandom
 import java.time.Instant
 
@@ -121,7 +122,11 @@ class MailTmProvider : TemporaryEmailProvider {
             val resp: Response? = try {
                 request(method, path, body, token)
             } catch (e: IOException) {
-                if (attempt >= maxAttempts - 1) throw EmailProviderException(EmailErrorKind.NETWORK, "Could not reach Mail.tm (${e.javaClass.simpleName}) after $maxAttempts attempts.")
+                if (attempt >= maxAttempts - 1) throw EmailProviderException(
+                    EmailErrorKind.NETWORK,
+                    if (e is SSLException) "Could not make a secure connection to Mail.tm (${e.javaClass.simpleName}). A network or DNS filter, or a wrong date / time on the phone, can cause this: try another network."
+                    else "Could not reach Mail.tm (${e.javaClass.simpleName}: ${e.message?.take(80)}) after $maxAttempts attempts.",
+                )
                 null
             }
             if (resp != null) {

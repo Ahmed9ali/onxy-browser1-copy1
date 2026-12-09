@@ -1,5 +1,6 @@
 package com.onyx.browser.automation
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -137,6 +141,8 @@ fun AutomationSessionsScreen(
 private fun SessionCard(s: AutomationSessionState, now: Long, onOpenScript: (String) -> Unit) {
     val context = LocalContext.current
     var showLogs by remember(s.sessionId) { mutableStateOf(false) }
+    var watching by remember(s.sessionId) { mutableStateOf(false) }
+    if (watching) SessionWatchDialog(s.sessionId) { watching = false }
     val statusColor = when (s.status) {
         SessionStatus.RUNNING -> AutomationTheme.colors.brand.accentBlue
         SessionStatus.FAILED -> AutomationTheme.colors.text.destructive
@@ -182,6 +188,9 @@ private fun SessionCard(s: AutomationSessionState, now: Long, onOpenScript: (Str
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             if (!s.isFinished) {
                 DdgSecondaryButton(text = "Stop", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.stop(s.sessionId) })
+                if (s.status == SessionStatus.RUNNING) {
+                    DdgSecondaryButton(text = "Watch", modifier = Modifier.weight(1f), onClick = { watching = true })
+                }
             } else {
                 DdgSecondaryButton(text = "Retry", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.retry(context, s.sessionId) })
                 DdgSecondaryButton(text = "Remove", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.remove(s.sessionId) })
@@ -203,6 +212,59 @@ private fun SessionCard(s: AutomationSessionState, now: Long, onOpenScript: (Str
                 color = AutomationTheme.colors.text.secondary,
                 fontSize = 11.sp,
             )
+        }
+    }
+}
+
+
+/**
+ * The eye: a live picture of the hidden page plus the step it is on. Closing it does NOT stop the script.
+ */
+@Composable
+private fun SessionWatchDialog(sessionId: String, onClose: () -> Unit) {
+    val sessions by AutomationSessionManager.registry.sessions.collectAsState()
+    val s = sessions.firstOrNull { it.sessionId == sessionId }
+    var frame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sessionId) {
+        while (true) {
+            AutomationSessionManager.snapshot(sessionId)?.let { frame = it }
+            delay(700)
+        }
+    }
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(AutomationTheme.colors.backgrounds.surface)
+                .padding(12.dp),
+        ) {
+            Text(s?.scriptName ?: "Session", color = AutomationTheme.colors.text.primary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (s != null) {
+                Text(
+                    "Step ${s.currentStep} of ${s.totalSteps} - ${s.currentOperation}",
+                    color = AutomationTheme.colors.text.secondary, fontSize = 12.sp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val bmp = frame
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Live view of the background page",
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.FillWidth,
+                )
+            } else {
+                Text("Waiting for the page to draw...", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "This is a picture of the hidden page, refreshed about every second. It can be blank if the system does not draw a page nobody can see; the step line above is always accurate. Closing this window does not stop the script.",
+                color = AutomationTheme.colors.text.secondary, fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            DdgSecondaryButton(text = "Close", modifier = Modifier.fillMaxWidth(), onClick = onClose)
         }
     }
 }

@@ -2,6 +2,8 @@ package com.onyx.browser.automation.session
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.util.Log
 import android.view.MotionEvent
@@ -94,6 +96,28 @@ class HeadlessExecutionHost(private val context: Context, sessionId: String) {
         }
         webView = wv
         return wv
+    }
+
+    /**
+     * A picture of the hidden page for the "Watch" view, drawn at most [maxWidthPx] wide. It is a software draw of the WebView, so
+     * it can come out blank when the system does not render a page that nobody can see; the step list and log stay accurate.
+     * Call from the main thread.
+     */
+    fun snapshot(maxWidthPx: Int = 540): Bitmap? {
+        val wv = webView ?: return null
+        val w = wv.width
+        val h = wv.height
+        if (w <= 0 || h <= 0) return null
+        return try {
+            val scale = (maxWidthPx.toFloat() / w).coerceAtMost(1f)
+            val bmp = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.scale(scale, scale)
+            wv.draw(canvas)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /** Releases the WebView and deletes the session's cookie profile. Safe to call more than once. */

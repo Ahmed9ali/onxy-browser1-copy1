@@ -82,7 +82,7 @@ object AutomationSessionManager {
         }
         val repeat = repeatCount.coerceIn(1, 999)
         val id = "s" + UUID.randomUUID().toString().replace("-", "").take(8)
-        val provider = if (!script.tempEmail) "" else if (script.emailProvider == "1secmail") "1secMail" else "Mail.tm"
+        val provider = if (script.tempEmail) "Mail.tm" else ""
         val logger = registry.add(
             AutomationSessionState(
                 sessionId = id, scriptId = script.id, scriptName = script.name, headless = true,
@@ -183,6 +183,9 @@ object AutomationSessionManager {
         appContext?.let { AutomationBackgroundService.sync(it, concurrency().runningCount() + if (next != null) 1 else 0) }
         if (next != null) launch(next)
     }
+
+    /** A picture of what the session's hidden page looks like right now (null when it is not running or cannot be drawn). */
+    fun snapshot(id: String): android.graphics.Bitmap? = live[id]?.host?.snapshot()
 
     /** Stops ONE session (running or queued). Other sessions keep running. */
     fun stop(id: String) {

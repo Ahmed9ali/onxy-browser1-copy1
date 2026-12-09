@@ -42,7 +42,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.onyx.browser.automation.email.EmailProviderException
 import com.onyx.browser.automation.email.EmailVerificationHandler
 import com.onyx.browser.automation.email.MailTmProvider
-import com.onyx.browser.automation.email.OneSecMailProvider
 import com.onyx.browser.automation.email.OtpResult
 import com.onyx.browser.automation.email.VerificationDomainAllowlist
 import org.json.JSONArray
@@ -340,7 +339,7 @@ open class AutomationEngineCore {
     fun updateRunDefaultGroup(group: String) { hudSelectedDefaultGroup = group }
     fun updateRunRepeat(count: Int) { hudRunRepeatCount = count.coerceIn(1, 999) }
 
-    fun launchScriptFromList(script: AutomationScript, context: Context, repeatCount: Int = 1) {
+    fun launchScriptFromList(script: AutomationScript, context: Context, repeatCount: Int = 1, headless: Boolean = false) {
         Log.d(TAG, "launchScriptFromList: ${script.name}, groups=${script.groupNames}")
         if (script.groupNames.isEmpty()) {
             Toast.makeText(context, "Script has no data assigned. Edit script first.", Toast.LENGTH_LONG).show()
@@ -349,10 +348,9 @@ open class AutomationEngineCore {
 
         VaultRepository.init(context)
 
-        if (script.headless) {
-            // Headless Mode: no browser tab, no visible page. The run is a background session (own WebView, own state).
-            val id = com.onyx.browser.automation.session.AutomationSessionManager.start(context, script, repeatCount)
-            if (id != null) Toast.makeText(context, "Running \"${script.name}\" in the background. See Sessions (Home > View logs).", Toast.LENGTH_LONG).show()
+        if (headless) {
+            // Chosen in the run dialog: no browser tab, no visible page. The run is a background session (own WebView, own state).
+            com.onyx.browser.automation.session.AutomationSessionManager.start(context, script, repeatCount)
             return
         }
 
@@ -439,15 +437,7 @@ open class AutomationEngineCore {
             Toast.makeText(appContext, "Select a recurring data group first", Toast.LENGTH_SHORT).show()
             return
         }
-        if (script.headless) {
-            val ctx = appContext
-            if (ctx != null) {
-                com.onyx.browser.automation.session.AutomationSessionManager.start(ctx, script.copy(groupNames = hudSelectedGroups, defaultGroupName = hudSelectedDefaultGroup), hudRunRepeatCount)
-                Toast.makeText(ctx, "Running \"${script.name}\" in the background. See Sessions (Home > View logs).", Toast.LENGTH_LONG).show()
-                closeHud()
-                return
-            }
-        }
+
         val config = AutomationConfig(
             targetUrl = script.url,
             groupNames = hudSelectedGroups,
@@ -884,7 +874,7 @@ open class AutomationEngineCore {
     /** "email" -> address of this cycle's test inbox (created on first use); "otp" -> the code from the message that arrived there. */
     private suspend fun tempMailValue(script: AutomationScript, base: String): MailValue {
         val handler = mailHandler ?: EmailVerificationHandler(
-            provider = if (script.emailProvider == "1secmail") OneSecMailProvider() else MailTmProvider(),
+            provider = MailTmProvider(),
             allowlist = VerificationDomainAllowlist(emptyList()),   // links are not opened by the engine yet: nothing is allowed
             log = { Log.d(TAG, "[mail] $it") },
         ).also { mailHandler = it }

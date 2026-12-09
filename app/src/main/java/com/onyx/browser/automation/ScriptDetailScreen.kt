@@ -54,9 +54,7 @@ fun ScriptDetailScreen(
     var selectedGroups by remember(scriptId) { mutableStateOf(originalScript.groupNames.toSet()) }
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
-    var headless by remember(scriptId) { mutableStateOf(originalScript.headless) }
     var tempEmail by remember(scriptId) { mutableStateOf(originalScript.tempEmail) }
-    var useOneSecMail by remember(scriptId) { mutableStateOf(originalScript.emailProvider == "1secmail") }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -316,27 +314,11 @@ fun ScriptDetailScreen(
             )
             Spacer(Modifier.height(8.dp))
             DdgSwitchRow(
-                title = "Headless Mode",
-                subtitle = "Run this script without a visible tab. Recording always stays visible. Saved per script; the hidden execution host is not wired yet, so runs are still visible for now.",
-                checked = headless,
-                onCheckedChange = { headless = it },
-            )
-            Spacer(Modifier.height(8.dp))
-            DdgSwitchRow(
                 title = "Temporary e-mail (Mail.tm)",
                 subtitle = "For sites you own or are allowed to test. Every run gets its own disposable inbox: e-mail boxes are filled with its address and boxes of type \"otp\" with the code from the message. The inbox is deleted when the run ends.",
                 checked = tempEmail,
                 onCheckedChange = { tempEmail = it },
             )
-            if (tempEmail) {
-                Spacer(Modifier.height(8.dp))
-                DdgSwitchRow(
-                    title = "Use 1secMail instead of Mail.tm",
-                    subtitle = "Switch the disposable inbox service. Anyone who knows a 1secMail address can read its mail, so use it only for test sign-ups.",
-                    checked = useOneSecMail,
-                    onCheckedChange = { useOneSecMail = it },
-                )
-            }
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -527,9 +509,8 @@ fun ScriptDetailScreen(
                         groupNames = selectedGroups.toList(),
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
-                        headless = headless,
+                        headless = originalScript.headless,
                         tempEmail = tempEmail,
-                        emailProvider = if (useOneSecMail) "1secmail" else "mailtm",
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
