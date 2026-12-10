@@ -1,7 +1,12 @@
 package com.onyx.browser.automation.session
 
+import android.app.Activity
 import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
+import android.os.Bundle
+import android.view.ViewGroup
 import android.util.Log
 import android.widget.Toast
 import com.onyx.browser.automation.AutomationConfig
@@ -10,6 +15,7 @@ import com.onyx.browser.automation.AutomationEngineCore
 import com.onyx.browser.automation.AutomationScript
 import com.onyx.browser.automation.AutomationState
 import com.onyx.browser.automation.VaultRepository
+import java.lang.ref.WeakReference
 import java.util.UUID
 
 /**
@@ -36,6 +42,46 @@ object AutomationSessionManager {
     private val history = HashMap<String, Pair<AutomationScript, Int>>()
     private var appContext: Context? = null
     private var concurrencyManager: AutomationConcurrencyManager? = null
+    private var topDecor: WeakReference<ViewGroup>? = null
+    private var trackingInstalled = false
+
+    private fun activityOf(context: Context): Activity? {
+        var c: Context? = context
+        while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
+        return null
+    }
+
+    private fun currentDecor(): ViewGroup? = topDecor?.get() ?: AutomationEngine.visibleRootView()
+
+    /** Follows whichever screen of the app is in front, so every hidden page stays attached to a visible window. */
+    private fun ensureTracking(app: Application) {
+        if (trackingInstalled) return
+        trackingInstalled = true
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                val decor = activity.window?.decorView as? ViewGroup ?: return
+                topDecor = WeakReference(decor)
+                live.values.forEach { it.host?.attachTo(decor) }
+            }
+            override fun onActivityDestroyed(activity: Activity) {
+                val decor = activity.window?.decorView as? ViewGroup ?: return
+                live.values.forEach { it.host?.detachIfIn(decor) }
+                if (topDecor?.get() === decor) topDecor = null
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        })
+    }
+
+    /** Shows session [id]'s page (scaled by [scale]) inside [container]. */
+    fun startWatch(id: String, container: ViewGroup, scale: Float): Boolean = live[id]?.host?.startWatching(container, scale) ?: false
+
+    fun stopWatch(id: String, container: ViewGroup) {
+        live[id]?.host?.stopWatching(container, currentDecor())
+    }
 
     private fun concurrency(): AutomationConcurrencyManager {
         concurrencyManager?.let { return it }
@@ -75,6 +121,8 @@ object AutomationSessionManager {
 
     fun start(context: Context, script: AutomationScript, repeatCount: Int): String? {
         appContext = context.applicationContext
+        (appContext as? Application)?.let { ensureTracking(it) }
+        activityOf(context)?.window?.decorView?.let { topDecor = WeakReference(it as ViewGroup) }
         VaultRepository.init(context)
         if (script.groupNames.isEmpty()) {
             Toast.makeText(context, "Script has no data assigned. Edit script first.", Toast.LENGTH_LONG).show()
@@ -112,7 +160,7 @@ object AutomationSessionManager {
         lv.engine = engine
         lv.host = host
         try {
-            val wv = host.create(AutomationEngine.visibleRootView(), AutomationEngine.referenceUserAgent())
+            val wv = host.create(currentDecor(), AutomationEngine.referenceUserAgent())
             registry.update(id) { it.copy(status = SessionStatus.RUNNING, startedAtMillis = System.currentTimeMillis(), currentOperation = "Starting") }
             logger?.log("Started" + (host.profileName?.let { " with its own cookie profile" } ?: " (cookies shared with the browser: this WebView has no profile support)"))
             AutomationBackgroundService.sync(ctx, concurrency().runningCount())
@@ -183,9 +231,6 @@ object AutomationSessionManager {
         appContext?.let { AutomationBackgroundService.sync(it, concurrency().runningCount() + if (next != null) 1 else 0) }
         if (next != null) launch(next)
     }
-
-    /** A picture of what the session's hidden page looks like right now (null when it is not running or cannot be drawn). */
-    fun snapshot(id: String): android.graphics.Bitmap? = live[id]?.host?.snapshot()
 
     /** Stops ONE session (running or queued). Other sessions keep running. */
     fun stop(id: String) {

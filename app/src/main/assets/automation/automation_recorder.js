@@ -565,6 +565,13 @@
       if (ac === "one-time-code" ||
           /\b(otp|2fa|passcode|one[-\s]?time\s*(code|pass(word|code)|pin)|(verification|verify|security|confirmation|auth(entication)?|sms|login|e-?mail)\s*(code|pin))\b/.test(otpLab)) return "otp";
     }
+    // A text box whose label is not in English (Kannada, Hindi, Chinese, Russian, Arabic, Spanish...): matched by name fragments.
+    if (isTextInput && type !== "password") {
+      let lt = ""; try { lt = (getLabel(el) || ""); } catch (_) {}
+      lt += " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.id || "");
+      const lz = localizedType(lt);
+      if (lz) return lz;
+    }
     // v33: an e-mail box is an e-mail box, whatever its class / name / id say ("name" in "email-name" made it a full name)
     if (isTextInput && (type === "email" || ac === "email" || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("placeholder") || "") || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("aria-label") || ""))) return "email";
     {
@@ -688,6 +695,32 @@
       if (window.jQuery && window.jQuery._data) { const ev = window.jQuery._data(el, "events"); if (ev && ev.click) return true; }
     } catch (_) {}
     return false;
+  }
+
+  // ---------------------------------------------------------------- field names in other languages
+  // The English rules above work with \b word boundaries, which do not exist in most non-Latin scripts, and with English words only.
+  // These tables match a fragment inside the label / placeholder / aria-label / name / id of a TEXT box. Order matters: more specific
+  // types first (first name before name, e-mail before phone...). Not exhaustive: a box in a language that is not listed is still
+  // recorded, and its type can be set by hand with "Assign".
+  const L10N_TYPES = [
+    ["otp", ["ಪರಿಶೀಲನೆ ಕೋಡ್", "ದೃಢೀಕರಣ ಕೋಡ್", "ಒಟಿಪಿ", "सत्यापन कोड", "ओटीपी", "सत्यापन कोड", "சரிபார்ப்பு குறியீடு", "ஓடிபி", "ధృవీకరణ కోడ్", "ఓటీపీ", "സ്ഥിരീകരണ കോഡ്", "ഒടിപി", "যাচাইকরণ কোড", "ওটিপি", "ચકાસણી કોડ", "ਪੁਸ਼ਟੀਕਰਨ ਕੋਡ", "验证码", "驗證碼", "認証コード", "確認コード", "認証番号", "인증번호", "인증 코드", "код подтверждения", "код из sms", "رمز التحقق", "código de verificación", "código de verificação", "code de vérification", "bestätigungscode", "doğrulama kodu", "kode verifikasi"]],
+    ["username", ["ಬಳಕೆದಾರ ಹೆಸರು", "उपयोगकर्ता नाम", "பயனர் பெயர்", "వినియోగదారు పేరు", "ഉപയോക്തൃനാമം", "ব্যবহারকারীর নাম", "用户名", "用戶名", "ユーザー名", "사용자 이름", "아이디", "имя пользователя", "логин", "اسم المستخدم", "nombre de usuario", "nom d'utilisateur", "benutzername", "nome de usuário", "kullanıcı adı", "nama pengguna"]],
+    ["firstName", ["ಮೊದಲ ಹೆಸರು", "पहला नाम", "पहले नाम", "முதல் பெயர்", "మొదటి పేరు", "ആദ്യ പേര്", "প্রথম নাম", "પ્રથમ નામ", "ਪਹਿਲਾ ਨਾਮ", "पहिले नाव", "имя", "الاسم الأول", "prénom", "vorname", "primer nombre", "nombre de pila", "primeiro nome", "nama depan", "名字"]],
+    ["lastName", ["ಕೊನೆಯ ಹೆಸರು", "ಉಪನಾಮ", "अंतिम नाम", "उपनाम", "सरनेम", "கடைசி பெயர்", "குடும்பப் பெயர்", "చివరి పేరు", "ഇരട്ടപ്പേര്", "അവസാന പേര്", "শেষ নাম", "পদবি", "છેલ્લું નામ", "અટક", "ਆਖਰੀ ਨਾਮ", "आडनाव", "शेवटचे नाव", "фамилия", "الاسم الأخير", "اسم العائلة", "nom de famille", "nachname", "apellido", "sobrenome", "nama belakang", "姓氏"]],
+    ["fullName", ["ಪೂರ್ಣ ಹೆಸರು", "पूरा नाम", "முழு பெயர்", "పూర్తి పేరు", "പൂർണ്ണ നാമം", "পুরো নাম", "સંપૂર્ણ નામ", "姓名", "お名前", "氏名", "성명", "полное имя", "الاسم الكامل", "nombre completo", "nom complet", "vollständiger name", "nome completo", "nama lengkap"]],
+    ["email", ["ಇಮೇಲ್", "ईमेल", "மின்னஞ்சல்", "ఇమెయిల్", "ഇമെയിൽ", "ইমেইল", "ઇમેઇલ", "ਈਮੇਲ", "邮箱", "郵箱", "电子邮件", "電子郵件", "メール", "이메일", "электронная почта", "эл. почта", "почта", "البريد الإلكتروني", "correo", "courriel", "e-posta", "surel"]],
+    ["phone", ["ಮೊಬೈಲ್", "ಫೋನ್", "ದೂರವಾಣಿ", "मोबाइल", "मोबाईल", "फ़ोन", "फोन", "மொபைல்", "தொலைபேசி", "మొబైల్", "ఫోన్", "മൊബൈൽ", "ഫോൺ", "মোবাইল", "ফোন", "મોબાઇલ", "ફોન", "ਮੋਬਾਈਲ", "ਫ਼ੋਨ", "手机", "手機", "电话", "電話", "携帯", "휴대폰", "전화번호", "телефон", "мобильный", "رقم الهاتف", "الجوال", "teléfono", "móvil", "téléphone", "telefon", "handynummer", "celular", "nomor hp", "nomor telepon"]],
+    ["password", ["ಪಾಸ್‌ವರ್ಡ್", "ಪಾಸ್ವರ್ಡ್", "पासवर्ड", "கடவுச்சொல்", "పాస్‌వర్డ్", "పాస్వర్డ్", "പാസ്‌വേഡ്", "পাসওয়ার্ড", "પાસવર્ડ", "ਪਾਸਵਰਡ", "密码", "密碼", "パスワード", "비밀번호", "пароль", "كلمة المرور", "كلمة السر", "contraseña", "mot de passe", "passwort", "kennwort", "senha", "şifre", "parola", "kata sandi"]],
+    ["dob", ["ಹುಟ್ಟಿದ ದಿನಾಂಕ", "ಜನ್ಮ ದಿನಾಂಕ", "जन्म तिथि", "जन्मतिथि", "பிறந்த தேதி", "పుట్టిన తేదీ", "ജനന തീയതി", "জন্ম তারিখ", "જન્મ તારીખ", "ਜਨਮ ਮਿਤੀ", "出生日期", "生日", "生年月日", "생년월일", "дата рождения", "تاريخ الميلاد", "fecha de nacimiento", "date de naissance", "geburtsdatum", "data de nascimento", "doğum tarihi", "tanggal lahir"]],
+  ];
+  function localizedType(text) {
+    const t = String(text || "").toLowerCase();
+    if (!t) return "";
+    for (let i = 0; i < L10N_TYPES.length; i++) {
+      const frags = L10N_TYPES[i][1];
+      for (let j = 0; j < frags.length; j++) if (t.indexOf(frags[j]) >= 0) return L10N_TYPES[i][0];
+    }
+    return "";
   }
 
   function splitWords(v) {

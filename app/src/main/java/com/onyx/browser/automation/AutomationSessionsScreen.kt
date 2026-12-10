@@ -1,7 +1,8 @@
 package com.onyx.browser.automation
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -30,9 +32,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.DisposableEffect
+import android.widget.FrameLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -115,9 +120,9 @@ fun AutomationSessionsScreen(
                         color = AutomationTheme.colors.text.secondary, fontSize = 12.sp,
                     )
                 }
-                DdgSecondaryButton(text = "-", onClick = { limit = (limit - 1).coerceAtLeast(1); AutomationSessionManager.setMaxConcurrent(context, limit.toInt()) })
-                Spacer(Modifier.padding(horizontal = 3.dp))
-                DdgSecondaryButton(text = "+", onClick = { limit = (limit + 1).coerceAtMost(4); AutomationSessionManager.setMaxConcurrent(context, limit.toInt()) })
+                CompactButton(text = "-", modifier = Modifier.width(44.dp), onClick = { limit = (limit - 1).coerceAtLeast(1); AutomationSessionManager.setMaxConcurrent(context, limit.toInt()) })
+                Spacer(Modifier.width(8.dp))
+                CompactButton(text = "+", modifier = Modifier.width(44.dp), onClick = { limit = (limit + 1).coerceAtMost(4); AutomationSessionManager.setMaxConcurrent(context, limit.toInt()) })
             }
             Spacer(Modifier.height(12.dp))
 
@@ -187,18 +192,18 @@ private fun SessionCard(s: AutomationSessionState, now: Long, onOpenScript: (Str
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             if (!s.isFinished) {
-                DdgSecondaryButton(text = "Stop", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.stop(s.sessionId) })
+                CompactButton(text = "Stop", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.stop(s.sessionId) })
                 if (s.status == SessionStatus.RUNNING) {
-                    DdgSecondaryButton(text = "Watch", modifier = Modifier.weight(1f), onClick = { watching = true })
+                    CompactButton(text = "Watch", modifier = Modifier.weight(1f), onClick = { watching = true })
                 }
             } else {
-                DdgSecondaryButton(text = "Retry", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.retry(context, s.sessionId) })
-                DdgSecondaryButton(text = "Remove", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.remove(s.sessionId) })
+                CompactButton(text = "Retry", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.retry(context, s.sessionId) })
+                CompactButton(text = "Remove", modifier = Modifier.weight(1f), onClick = { AutomationSessionManager.remove(s.sessionId) })
             }
-            DdgSecondaryButton(text = if (showLogs) "Hide logs" else "Logs", modifier = Modifier.weight(1f), onClick = { showLogs = !showLogs })
+            CompactButton(text = if (showLogs) "Hide logs" else "Logs", modifier = Modifier.weight(1f), onClick = { showLogs = !showLogs })
         }
         Spacer(Modifier.height(8.dp))
-        DdgSecondaryButton(text = "Open script", modifier = Modifier.fillMaxWidth(), onClick = { onOpenScript(s.scriptId) })
+        CompactButton(text = "Open script", modifier = Modifier.fillMaxWidth(), onClick = { onOpenScript(s.scriptId) })
         if (showLogs) {
             Spacer(Modifier.height(8.dp))
             val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -217,54 +222,68 @@ private fun SessionCard(s: AutomationSessionState, now: Long, onOpenScript: (Str
 }
 
 
+/** A fixed-height button that never wraps its label (the shared button grows and wraps inside a narrow card). */
+@Composable
+private fun CompactButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(shape)
+            .border(1.dp, AutomationTheme.colors.brand.accentBlue, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = AutomationTheme.colors.brand.accentBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
 /**
- * The eye: a live picture of the hidden page plus the step it is on. Closing it does NOT stop the script.
+ * The eye: the page the script is working in, live, in a window. It is the same WebView the script drives (scaled down, not
+ * re-laid-out), so what you see is what the script sees. View only: touches do not reach it. Closing this window does NOT stop the script.
  */
 @Composable
 private fun SessionWatchDialog(sessionId: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val dm = ctx.resources.displayMetrics
     val sessions by AutomationSessionManager.registry.sessions.collectAsState()
     val s = sessions.firstOrNull { it.sessionId == sessionId }
-    var frame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(sessionId) {
-        while (true) {
-            AutomationSessionManager.snapshot(sessionId)?.let { frame = it }
-            delay(700)
-        }
+    // the preview is as wide as the window allows and at most ~60% of the screen high
+    val scale = minOf(((cfg.screenWidthDp - 56) * dm.density) / dm.widthPixels, (dm.heightPixels * 0.6f) / dm.heightPixels)
+    val container = remember { FrameLayout(ctx).apply { clipChildren = true } }
+    var shown by remember { mutableStateOf(false) }
+    DisposableEffect(sessionId) {
+        shown = AutomationSessionManager.startWatch(sessionId, container, scale)
+        onDispose { AutomationSessionManager.stopWatch(sessionId, container) }
     }
-    Dialog(onDismissRequest = onClose) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .padding(16.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(AutomationTheme.colors.backgrounds.surface)
                 .padding(12.dp),
         ) {
             Text(s?.scriptName ?: "Session", color = AutomationTheme.colors.text.primary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             if (s != null) {
-                Text(
-                    "Step ${s.currentStep} of ${s.totalSteps} - ${s.currentOperation}",
-                    color = AutomationTheme.colors.text.secondary, fontSize = 12.sp,
-                )
+                Text("Step ${s.currentStep} of ${s.totalSteps} - ${s.currentOperation}", color = AutomationTheme.colors.text.secondary, fontSize = 12.sp, maxLines = 2)
             }
             Spacer(Modifier.height(8.dp))
-            val bmp = frame
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Live view of the background page",
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.FillWidth,
-                )
-            } else {
-                Text("Waiting for the page to draw...", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "This is a picture of the hidden page, refreshed about every second. It can be blank if the system does not draw a page nobody can see; the step line above is always accurate. Closing this window does not stop the script.",
-                color = AutomationTheme.colors.text.secondary, fontSize = 11.sp,
+            AndroidView(
+                factory = { container },
+                modifier = Modifier
+                    .width(((dm.widthPixels * scale) / dm.density).dp)
+                    .height(((dm.heightPixels * scale) / dm.density).dp)
+                    .clip(RoundedCornerShape(8.dp)),
             )
+            if (!shown) {
+                Text("This session has ended, so there is no page to show.", color = AutomationTheme.colors.text.secondary, fontSize = 12.sp)
+            }
             Spacer(Modifier.height(8.dp))
-            DdgSecondaryButton(text = "Close", modifier = Modifier.fillMaxWidth(), onClick = onClose)
+            Text("Closing this window does not stop the script.", color = AutomationTheme.colors.text.secondary, fontSize = 11.sp)
+            Spacer(Modifier.height(8.dp))
+            CompactButton(text = "Close", modifier = Modifier.fillMaxWidth(), onClick = onClose)
         }
     }
 }

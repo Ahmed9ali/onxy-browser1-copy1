@@ -2,8 +2,6 @@ package com.onyx.browser.automation.session
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.Uri
 import android.util.Log
 import android.view.MotionEvent
@@ -82,41 +80,78 @@ class HeadlessExecutionHost(private val context: Context, sessionId: String) {
                 filePathCallback?.onReceiveValue(null); return true
             }
         }
-        val dm = app.resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
-        if (parentView != null) {
-            wv.alpha = 0f
-            wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            parentView.addView(wv, 0, FrameLayout.LayoutParams(w, h))
-            parent = parentView
-        } else {
-            wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
-            wv.layout(0, 0, w, h)
-        }
+        wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         webView = wv
+        attachTo(parentView)
         return wv
     }
 
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = context.applicationContext.resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
     /**
-     * A picture of the hidden page for the "Watch" view, drawn at most [maxWidthPx] wide. It is a software draw of the WebView, so
-     * it can come out blank when the system does not render a page that nobody can see; the step list and log stay accurate.
-     * Call from the main thread.
+     * Parks the WebView (invisible, behind the screen's content) in [newParent], the window the person is looking at. A page only
+     * gets a real viewport, layout, timers at full speed and touch input when its WebView is attached to a visible window; a
+     * WebView that is only laid out off screen cannot open a dropdown or take a tap. With no window the WebView stays detached.
+     * Called again whenever another screen of the app comes to the front.
      */
-    fun snapshot(maxWidthPx: Int = 540): Bitmap? {
-        val wv = webView ?: return null
-        val w = wv.width
-        val h = wv.height
-        if (w <= 0 || h <= 0) return null
-        return try {
-            val scale = (maxWidthPx.toFloat() / w).coerceAtMost(1f)
-            val bmp = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            canvas.scale(scale, scale)
-            wv.draw(canvas)
-            bmp
-        } catch (_: Throwable) {
-            null
+    fun attachTo(newParent: ViewGroup?) {
+        val wv = webView ?: return
+        if (watching) return   // the Watch window holds it at the moment
+        if (newParent === parent && wv.parent === newParent) return
+        try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (_: Exception) {}
+        parent = null
+        if (newParent == null) return
+        val (w, h) = screenSize()
+        wv.alpha = 0f
+        wv.scaleX = 1f
+        wv.scaleY = 1f
+        try {
+            newParent.addView(wv, 0, FrameLayout.LayoutParams(w, h))
+            parent = newParent
+        } catch (e: Exception) {
+            Log.w(TAG, "could not attach the hidden page: ${e.message}")
+        }
+    }
+
+    /** Called when [decor]'s window goes away: the WebView must not stay in a view tree that is being destroyed. */
+    fun detachIfIn(decor: ViewGroup) {
+        if (parent === decor && !watching) {
+            try { webView?.let { decor.removeView(it) } } catch (_: Exception) {}
+            parent = null
+        }
+    }
+
+    @Volatile private var watching = false
+
+    /**
+     * The "Watch" window: the SAME WebView is shown inside [container], scaled down without being re-laid-out, so the page the
+     * script is working in stays exactly as it is. Real finger touches never reach it (view only).
+     */
+    fun startWatching(container: ViewGroup, scale: Float): Boolean {
+        val wv = webView ?: return false
+        val (w, h) = screenSize()
+        try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (_: Exception) {}
+        parent = null
+        watching = true
+        wv.alpha = 1f
+        wv.pivotX = 0f
+        wv.pivotY = 0f
+        wv.scaleX = scale
+        wv.scaleY = scale
+        container.addView(wv, FrameLayout.LayoutParams(w, h))
+        return true
+    }
+
+    /** Puts the WebView back behind the screen ([fallbackParent]) when the Watch window closes. */
+    fun stopWatching(container: ViewGroup, fallbackParent: ViewGroup?) {
+        val wv = webView
+        watching = false
+        if (wv != null) {
+            try { container.removeView(wv) } catch (_: Exception) {}
+            attachTo(fallbackParent)
         }
     }
 
