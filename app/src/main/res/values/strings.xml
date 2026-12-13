@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Manta Browser</string>
+    <string name="app_name">Zen Browser</string>
 
     <!-- Toolbar & Search -->
     <string name="search">Search</string>
@@ -77,7 +77,7 @@
     <string name="display_over_apps_desc">System floating window &amp; Picture-in-Picture permissions</string>
 
     <string name="theme_title">Theme</string>
-    <string name="theme_subtitle">Choose how Manta Browser looks to you</string>
+    <string name="theme_subtitle">Choose how Zen Browser looks to you</string>
     <string name="theme_system">System Default</string>
     <string name="theme_system_desc">Follow device dark mode settings</string>
     <string name="theme_dark">Dark</string>
@@ -284,17 +284,17 @@
     <string name="add_custom">ADD CUSTOM</string>
     <string name="my_shortcuts">MY SHORTCUTS</string>
 
-    <!-- Manta Downloader -->
-    <string name="onyx_downloader_title">Manta Downloader</string>
+    <!-- Zen Downloader -->
+    <string name="onyx_downloader_title">Zen Downloader</string>
     <string name="file_details">File Details</string>
     <string name="website_details">Website Details</string>
     <string name="forwarding_cookies_headers">Session cookies &amp; headers forwarded</string>
     <string name="no_external_downloader_found">No External Downloader Found</string>
-    <string name="no_external_downloader_message">No external download manager (1DM, ADM, or FDM) was detected on your device. You can install one from the Play Store or use Manta Downloader.</string>
+    <string name="no_external_downloader_message">No external download manager (1DM, ADM, or FDM) was detected on your device. You can install one from the Play Store or use Zen Downloader.</string>
     <string name="select_external_downloader">Select Downloader</string>
     <string name="select_downloader_subtitle">Choose an app to download this file</string>
     <string name="get_from_play_store">Open Play Store</string>
-    <string name="use_default_downloader">Use Manta Downloader</string>
+    <string name="use_default_downloader">Use Zen Downloader</string>
     <string name="url_copied">URL copied to clipboard</string>
     <string name="back">Back</string>
     <string name="copy_url">Copy URL</string>
@@ -454,7 +454,7 @@
     <string name="download_ask">Ask before download</string>
     <string name="download_ask_desc">Show a dialog each time to choose internal or external downloader</string>
     <string name="download_internal">Internal downloader</string>
-    <string name="download_internal_desc">Always use the built-in Manta Downloader</string>
+    <string name="download_internal_desc">Always use the built-in Zen Downloader</string>
     <string name="download_external">External download manager</string>
     <string name="download_external_desc">Always hand off downloads to a third-party app (1DM, ADM, FDM…)</string>
 
@@ -465,7 +465,7 @@
     <string name="about_title">About</string>
     <string name="about_category">About &amp; Support</string>
     <string name="about_desc">Version info, system details &amp; developer contact</string>
-    <string name="about_app_name">Manta Browser</string>
+    <string name="about_app_name">Zen Browser</string>
     <string name="about_app_desc">Fast, Private &amp; Modern Web Browser</string>
     <string name="about_section_info">Application &amp; System</string>
     <string name="about_section_support">Support &amp; Community</string>
@@ -480,7 +480,7 @@
     <string name="checking_for_updates">Checking for updates…</string>
     <string name="update_available">Update available</string>
     <string name="update_available_title">New Version Available</string>
-    <string name="app_up_to_date">Manta Browser is up to date</string>
+    <string name="app_up_to_date">Zen Browser is up to date</string>
     <string name="app_up_to_date_desc">Version %1$s is currently the newest version available.</string>
     <string name="downloading_update">Downloading update…</string>
     <string name="download_and_install">Download &amp; Install</string>
@@ -491,7 +491,7 @@
     <string name="no_release_notes">No release notes provided.</string>
     <string name="later">Later</string>
     <string name="about_subtitle_default">Version, update checker, licenses</string>
-    <string name="update_available_snackbar_msg">Manta Browser %1$s is available</string>
+    <string name="update_available_snackbar_msg">Zen Browser %1$s is available</string>
     <string name="update_available_subtitle">%1$s is ready to install</string>
     <string name="update_available_about_desc">Update available (%1$s) • Tap to view</string>
 
@@ -526,7 +526,7 @@
     <string name="add_search_widget_desc">Add sleek search bar to your home screen</string>
     <string name="search_widget_pinned_success">Search widget added to home screen</string>
     <string name="search_widget_pin_failed">Could not pin widget automatically</string>
-    <string name="search_widget_manual_add_guide">Touch &amp; hold an empty area on your home screen, tap Widgets, and add Manta Search Bar.</string>
+    <string name="search_widget_manual_add_guide">Touch &amp; hold an empty area on your home screen, tap Widgets, and add Zen Search Bar.</string>
 
     <!-- APK Installation & Unknown Sources Permission -->
     <string name="install_unknown_apps_title">Install unknown apps</string>
@@ -539,7 +539,7 @@
     <string name="open_in_app_prompt_title">Open in external app?</string>
     <string name="open_in_specific_app_title">Open in %1$s?</string>
     <string name="open_in_app_prompt_desc">This website wants to open an external application on your device.</string>
-    <string name="stay_in_onyx">Stay in Manta</string>
+    <string name="stay_in_onyx">Stay in Zen</string>
     <string name="open_in_app_action">Open app</string>
 
     <!-- Context Menu -->

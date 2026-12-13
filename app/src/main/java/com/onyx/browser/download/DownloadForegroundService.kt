@@ -58,7 +58,7 @@ class DownloadForegroundService : Service() {
         if (!isForeground) {
             val initialNotification = NotificationCompat.Builder(this, DownloadNotificationHelper.CHANNEL_DOWNLOADS_RUNNING)
                 .setSmallIcon(R.drawable.ic_download)
-                .setContentTitle("Manta Downloader")
+                .setContentTitle("Zen Downloader")
                 .setContentText("Initializing download…")
                 .setOngoing(true)
                 .build()

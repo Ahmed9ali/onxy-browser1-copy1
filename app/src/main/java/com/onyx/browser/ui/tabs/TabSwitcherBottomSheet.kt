@@ -402,9 +402,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 }
                             }
                         },
-                        onClearBrowsingDataClick = {
-                            if (!isDismissing) showClearBrowsingDataDialog()
-                        },
                         onExitSelectionMode = {
                             isSelectionMode = false
                             selectedTabIds.clear()
@@ -519,44 +516,13 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    // Full-width "Search your tabs" pill bar (switches cleanly to the drop hint pill when merging)
+                    // Full-width "Search your tabs" pill bar (always visible, exactly like Brave)
                     if (!isSelectionMode) {
-                        val activeMergeTargetHeader = dragState.mergeTargetKey
-                        if (activeMergeTargetHeader != null) {
-                            val hintText = if (isGroupGridKey(activeMergeTargetHeader)) {
-                                "Drop to add to group"
-                            } else {
-                                "Drop to create tab group"
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 0.dp)
-                                    .height(48.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 4.dp,
-                                    modifier = Modifier.testTag("drag_merge_hint_pill")
-                                ) {
-                                    Text(
-                                        text = hintText,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            TabSwitcherSearchBar(
-                                query = tabSearchQuery,
-                                onQueryChange = { tabSearchQuery = it },
-                                placeholderText = if (isViewingGroupsOnly) "Search your tab groups" else "Search your tabs"
-                            )
-                        }
+                        TabSwitcherSearchBar(
+                            query = tabSearchQuery,
+                            onQueryChange = { tabSearchQuery = it },
+                            placeholderText = if (isViewingGroupsOnly) "Search your tab groups" else "Search your tabs"
+                        )
                     }
 
                     val isIncognitoLocked = isViewingIncognito && prefs.isBiometricIncognitoEnabled && !tabManager.isIncognitoUnlocked
@@ -1839,22 +1805,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                         }
                                     }
                                 }
-                                if (dragState.isOutside) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.inverseSurface,
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .padding(top = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Release to remove from group",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.inverseOnSurface,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -1903,7 +1853,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onSelectNormalTabs: () -> Unit,
         onSelectGroupsOnly: () -> Unit,
         onSelectIncognito: () -> Unit,
-        onClearBrowsingDataClick: () -> Unit,
         onExitSelectionMode: () -> Unit,
         onToggleSelectAll: () -> Unit
     ) {
@@ -2041,21 +1990,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 }
             }
 
-            // Top-Right Shred / Clear Browsing Data Button (matching reference screenshots)
-            IconButton(
-                onClick = onClearBrowsingDataClick,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(48.dp)
-                    .testTag("tab_switcher_shred_data_button")
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_shred_data),
-                    contentDescription = stringResource(R.string.delete_browsing_data),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(25.dp)
-                )
-            }
         }
     }
 

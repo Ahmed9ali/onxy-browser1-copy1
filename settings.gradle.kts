@@ -13,6 +13,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Manta Browser"
+rootProject.name = "Zen Browser"
 include(":app")
 include(":core:common")

@@ -170,7 +170,7 @@ fun SettingsScreen(
         topBar = {
             AppTopBar(
                 title = "Settings",
-                subtitle = "Customize Manta Browser",
+                subtitle = "Customize Zen Browser",
                 onBackClick = onBackClick
             )
         },
@@ -213,7 +213,7 @@ fun SettingsScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Manta Browser",
+                                text = "Zen Browser",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -317,7 +317,7 @@ fun SettingsScreen(
             )
             CardContainer {
                 PreferenceItem(
-                    title = "About Manta Browser",
+                    title = "About Zen Browser",
                     subtitle = aboutSubtitle,
                     icon = Icons.Default.Info,
                     trailingContent = if (hasUpdateBadge) {

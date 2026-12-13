@@ -186,7 +186,7 @@ open class BrowserWebViewClient(
         private val BLOCKED_SUBFRAME_BYTES: ByteArray =
             "<!-- blocked subframe -->".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
         private val BLOCKED_MAIN_FRAME_HTML_BYTES: ByteArray =
-            "<!DOCTYPE html><html><head><title>Blocked by Manta Shields</title></head><body></body></html>".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+            "<!DOCTYPE html><html><head><title>Blocked by Zen Shields</title></head><body></body></html>".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
         private val BLOCKED_STORAGE_ACCESS_BYTES: ByteArray =
             "Access to private app storage is blocked.".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
         private val GSI_STUB_BYTES: ByteArray = """
@@ -448,7 +448,7 @@ open class BrowserWebViewClient(
             "text/plain",
             "UTF-8",
             403,
-            "Blocked by Manta Shields",
+            "Blocked by Zen Shields",
             headers,
             EmptyInputStream
         )
@@ -601,7 +601,7 @@ open class BrowserWebViewClient(
                                 "text/html",
                                 "UTF-8",
                                 403,
-                                "Blocked by Manta Shields",
+                                "Blocked by Zen Shields",
                                 BLOCKED_MAIN_FRAME_WILDCARD_HEADERS,
                                 ByteArrayInputStream(BLOCKED_MAIN_FRAME_HTML_BYTES)
                             )

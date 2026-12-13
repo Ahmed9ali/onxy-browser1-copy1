@@ -228,7 +228,7 @@ fun AccessibilitySettingsScreen(
             CardContainer {
                 PreferenceItem(
                     title = "Pin Search Widget",
-                    subtitle = "Add Manta quick search bar to your Android home screen",
+                    subtitle = "Add Zen quick search bar to your Android home screen",
                     icon = Icons.Default.Widgets,
                     onClick = onPinWidgetClick
                 )

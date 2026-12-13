@@ -130,7 +130,7 @@ class MenuBottomSheet : DialogFragment() {
     ) {
         val ctx = context
         if (ctx != null && isDefaultBrowser()) {
-            Toast.makeText(ctx, "Manta Browser set as default browser", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "Zen Browser set as default browser", Toast.LENGTH_SHORT).show()
         }
         dismissAllowingStateLoss()
     }
