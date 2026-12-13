@@ -73,7 +73,7 @@ import kotlinx.coroutines.launch
  *  - chrome/.../tab/TabUtils.java                                       (deriveGridCardHeight)
  *  - chrome/browser/tasks/tab_management/TabListItemAnimator.java       (add/move/remove timings)
  *  - chrome/browser/tasks/tab_management/TabGridView.java               (zoom 0.8 / 218ms, restore 50ms)
- *  - APK res/values*/colors.xml                                         (card bg #FFFFFF / #28282A)
+ *  - APK res/values[-night]/colors.xml                                  (card bg #FFFFFF / #28282A)
  */
 object BraveTabGridSpec {
     // TabListCoordinator.GRID_LAYOUT_SPAN_COUNT_*
