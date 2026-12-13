@@ -149,10 +149,10 @@ private fun deriveCardHeight(cellWidth: Dp): Dp {
     val density = LocalDensity.current
     return with(density) {
         val cellPx = cellWidth.toPx()
-        val widthDiff = (2 * (BraveTabGridSpec.CARD_MARGIN + BraveTabGridSpec.THUMBNAIL_MARGIN)).toPx()
+        val widthDiff = ((BraveTabGridSpec.CARD_MARGIN + BraveTabGridSpec.THUMBNAIL_MARGIN) * 2).toPx()
         val thumbHeight = (cellPx - widthDiff) / BraveTabGridSpec.THUMBNAIL_ASPECT_RATIO
         val heightDiff = (BraveTabGridSpec.TITLE_HEIGHT +
-            2 * BraveTabGridSpec.CARD_MARGIN + BraveTabGridSpec.THUMBNAIL_MARGIN).toPx()
+            BraveTabGridSpec.CARD_MARGIN * 2 + BraveTabGridSpec.THUMBNAIL_MARGIN).toPx()
         (thumbHeight + heightDiff).toDp()
     }
 }
@@ -176,7 +176,7 @@ fun BraveTabGrid(
     val span = BraveTabGridSpec.spanCount(configuration.screenWidthDp, isTablet)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val cellWidth = (maxWidth - 2 * BraveTabGridSpec.LIST_PADDING) / span
+        val cellWidth = (maxWidth - BraveTabGridSpec.LIST_PADDING * 2) / span
         val cardHeight = deriveCardHeight(cellWidth)
 
         LazyVerticalGrid(
