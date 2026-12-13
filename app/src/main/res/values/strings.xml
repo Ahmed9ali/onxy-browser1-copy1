@@ -28,6 +28,8 @@
     <string name="normal_tabs">Normal</string>
     <string name="incognito_tabs">Incognito</string>
     <string name="new_tab">New Tab</string>
+    <string name="tab_switcher_no_tabs">No tabs</string>
+    <string name="tab_switcher_no_tabs_desc">Open tabs to visit different pages at the same time</string>
     <string name="new_incognito_tab">New Incognito Tab</string>
     <string name="close_all_tabs">Close All Tabs</string>
     <string name="close_tab">Close tab</string>

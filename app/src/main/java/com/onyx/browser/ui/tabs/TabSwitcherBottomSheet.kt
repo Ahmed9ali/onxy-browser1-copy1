@@ -112,6 +112,7 @@ import androidx.compose.ui.semantics.semantics
 import com.onyx.browser.ui.home.rememberFavicon
 import com.onyx.browser.web.LocalFileLoader
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1498,7 +1499,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.MoreVert,
+                                painter = painterResource(R.drawable.brave_ic_more_vert),
                                 contentDescription = "Group options",
                                 tint = titleColor,
                                 modifier = Modifier.size(18.dp)
@@ -1746,7 +1747,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
+                                    painter = painterResource(R.drawable.brave_ic_more_vert),
                                     contentDescription = "Group options",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(24.dp)
@@ -2636,7 +2637,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2654,33 +2655,43 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(56.dp)
                 )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.ic_tab_switcher_empty_state),
+                    contentDescription = null,
+                    modifier = Modifier.size(130.dp)
+                )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = when {
                     isSearching -> "No matching tabs"
                     isViewingGroupsOnly -> "No tab groups yet"
-                    isViewingIncognito -> stringResource(R.string.incognito_tabs)
-                    else -> "No tabs open"
+                    isViewingIncognito -> stringResource(R.string.tab_switcher_no_tabs)
+                    else -> stringResource(R.string.tab_switcher_no_tabs)
                 },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp),
+                fontWeight = FontWeight.Normal,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.widthIn(max = 341.dp)
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = when {
                     isSearching -> "Try a different title or website address"
                     isViewingGroupsOnly -> "Tap + to create a group"
-                    isViewingIncognito -> stringResource(R.string.incognito_privacy_desc)
-                    else -> "Tap + to open a new tab"
+                    isViewingIncognito -> stringResource(R.string.tab_switcher_no_tabs_desc)
+                    else -> stringResource(R.string.tab_switcher_no_tabs_desc)
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 341.dp)
             )
 
             if (isSearching) {
@@ -2759,8 +2770,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onCloseSelectedTabs: () -> Unit
     ) {
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val fabContainerColor = lerp(Color.White, MaterialTheme.colorScheme.primary, if (isDark) 0.34f else 0.24f)
-        val fabContentColor = Color(0xFF14171F)
 
         Box(
             modifier = Modifier
@@ -2810,30 +2819,21 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 }
             } else {
-                // Center Rounded-Square '+' FAB (matches reference screenshots)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = fabContainerColor,
-                    shadowElevation = 3.dp,
-                    tonalElevation = 0.dp,
+                // Center New Tab button (Brave: plain 18dp plus, no filled background)
+                Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(48.dp)
                         .testTag("tab_switcher_new_tab_fab")
-                        .clickable(onClick = onNewTabClick)
+                        .clickable(onClick = onNewTabClick),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
-                            tint = fabContentColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.brave_ic_plus),
+                        contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 // Bottom-Right 3-dot Overflow Menu (matches reference screenshots)
@@ -2845,7 +2845,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             .testTag("tab_switcher_overflow_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MoreVert,
+                            painter = painterResource(R.drawable.brave_ic_more_vert),
                             contentDescription = "More options",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(24.dp)
