@@ -1153,7 +1153,8 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
                 },
                 onSearchRequested = {
                     searchController.enterSearchMode()
-                }
+                },
+                onMainMenuRequested = { showMenuBottomSheet() }
             )
 
             if (activeTabId != null && activeWebView != null) {
@@ -1205,6 +1206,7 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
                                 onSearchRequested = {
                                     searchController.enterSearchMode()
                                 },
+                                onMainMenuRequested = { showMenuBottomSheet() },
                                 initialOpenedGroupId = group.id,
                                 isDirectGroupPreviewOnly = true
                             )

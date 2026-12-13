@@ -148,6 +148,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
     private val onTabSelected: (TabItem) -> Unit = {},
     private val onNewTabRequested: (Boolean) -> Unit = {},
     private val onSearchRequested: (() -> Unit)? = null,
+    private val onMainMenuRequested: (() -> Unit)? = null,
     private val initialOpenedGroupId: String? = null,
     private val isDirectGroupPreviewOnly: Boolean = false
 ) : DialogFragment() {
@@ -437,7 +438,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         isSelectionMode = isSelectionMode,
                         selectedCount = selectedTabIds.size,
                         overflowMenuExpanded = overflowMenuExpanded,
-                        onOverflowClick = { overflowMenuExpanded = true },
+                        onOverflowClick = { onMainMenuRequested?.invoke() },
                         onDismissOverflow = { overflowMenuExpanded = false },
                         onNewTabClick = {
                             if (!isDismissing) {
