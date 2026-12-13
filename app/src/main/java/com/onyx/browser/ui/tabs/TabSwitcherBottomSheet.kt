@@ -86,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -113,6 +114,7 @@ import com.onyx.browser.ui.home.rememberFavicon
 import com.onyx.browser.web.LocalFileLoader
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -140,6 +142,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private val BraveTabAccent = Color(0xFFFB542B)
 
 class TabSwitcherBottomSheet @JvmOverloads constructor(
     tabManager: TabCoordinator? = TabCoordinator.activeInstance,
@@ -269,7 +273,8 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
     private fun TabSwitcherScreen() {
         val context = LocalContext.current
         val configuration = LocalConfiguration.current
-        val spanCount = if (configuration.screenWidthDp >= 600) 3 else 2
+        val isTablet = configuration.smallestScreenWidthDp >= 600
+        val spanCount = BraveTabGridSpec.spanCount(configuration.screenWidthDp, isTablet)
 
         val normalTabs by tabManager.normalTabs.collectAsStateWithLifecycle()
         val incognitoTabs by tabManager.incognitoTabs.collectAsStateWithLifecycle()
@@ -302,7 +307,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 allowDropOutside = false,
                 canMerge = { dragged, _ -> !isGroupGridKey(dragged) },
                 performHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                contentPaddingStartPx = with(density) { 12.dp.toPx() },
+                contentPaddingStartPx = with(density) { 8.dp.toPx() },
                 mergeStickyMarginPx = with(density) { 8.dp.toPx() },
                 performMergeHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             )
@@ -401,9 +406,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                     isViewingIncognito = true
                                 }
                             }
-                        },
-                        onClearBrowsingDataClick = {
-                            if (!isDismissing) showClearBrowsingDataDialog()
                         },
                         onExitSelectionMode = {
                             isSelectionMode = false
@@ -687,7 +689,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     } else {
                         val displayKeys = if (dragEnabled && dragState.useLocalOrder) dragState.order.toList() else gridKeys
                         val ringColor = MaterialTheme.colorScheme.primary
-                        val cardCornerPx = with(LocalDensity.current) { 20.dp.toPx() }
+                        val cardCornerPx = with(LocalDensity.current) { 24.dp.toPx() }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -696,9 +698,9 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(spanCount),
                             state = gridState,
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(if (dragEnabled) Modifier.tabGridDrag(dragState) else Modifier)
@@ -1367,10 +1369,9 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
             cardAlpha = (1f - (abs(dragOffsetX) / width).coerceIn(0f, 0.7f))
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxWidth()
-                .height(238.dp)
                 .onSizeChanged { size ->
                     cardWidthPx = size.width.toFloat()
                 }
@@ -1445,8 +1446,10 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 )
         ) {
+            val groupCardHeight = (maxWidth - 24.dp) / 0.85f + 60.dp
+            Box(modifier = Modifier.fillMaxWidth().height(groupCardHeight)) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = containerBgColor,
                 border = BorderStroke(
                     width = if (isGroupActive) 2.dp else 1.dp,
@@ -1456,7 +1459,8 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(20.dp))
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .combinedClickable(
                         onClick = {
                             if (!isDismissingGroup) onGroupClick()
@@ -1619,6 +1623,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 }
             }
+            }
         }
     }
 
@@ -1662,7 +1667,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 allowDropOutside = true,
                 canMerge = { _, _ -> false },
                 performHaptic = { previewHaptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                contentPaddingStartPx = with(previewDensity) { 14.dp.toPx() },
+                contentPaddingStartPx = with(previewDensity) { 8.dp.toPx() },
                 mergeStickyMarginPx = with(previewDensity) { 8.dp.toPx() }
             )
         }
@@ -1793,7 +1798,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         } else {
                             val previewKeys = if (dragState.useLocalOrder) dragState.order.toList() else groupTabs.map { it.id }
                             val previewTabById = groupTabs.associateBy { it.id }
-                            val previewCornerPx = with(LocalDensity.current) { 18.dp.toPx() }
+                            val previewCornerPx = with(LocalDensity.current) { 24.dp.toPx() }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1803,13 +1808,13 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                     columns = GridCells.Fixed(spanCount),
                                     state = previewGridState,
                                     contentPadding = PaddingValues(
-                                        start = 14.dp,
-                                        end = 14.dp,
-                                        top = 14.dp,
+                                        start = 8.dp,
+                                        end = 8.dp,
+                                        top = 8.dp,
                                         bottom = 92.dp
                                     ),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                    verticalArrangement = Arrangement.spacedBy(0.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .tabGridDrag(dragState)
@@ -1903,12 +1908,9 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onSelectNormalTabs: () -> Unit,
         onSelectGroupsOnly: () -> Unit,
         onSelectIncognito: () -> Unit,
-        onClearBrowsingDataClick: () -> Unit,
         onExitSelectionMode: () -> Unit,
         onToggleSelectAll: () -> Unit
     ) {
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-
         if (isSelectionMode) {
             Row(
                 modifier = Modifier
@@ -1924,9 +1926,10 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         .testTag("selection_mode_close_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
+                        painter = painterResource(R.drawable.brave_tab_close),
                         contentDescription = "Exit selection",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
                 Text(
@@ -1944,125 +1947,129 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 ) {
                     Text(
                         text = if (allSelected) "Deselect all" else "Select all",
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = BraveTabAccent
                     )
                 }
             }
             return
         }
 
-        val pillTrackColor = if (isDark) Color(0xFF212125) else Color(0xFFE3E6EC)
-        val pillSelectedColor = if (isDark) Color(0xFF393940) else Color.White
+        val accent = BraveTabAccent
+        val showIncognitoSegment = incognitoCount > 0 || isViewingIncognito
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .height(56.dp)
         ) {
-            // Centered Segmented Pill Switcher (Tabs count | Tab Groups 2x2 | Incognito)
             Row(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(pillTrackColor)
-                    .padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.align(Alignment.Center),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Normal Tabs Counter Segment
-                val normalSelected = !isViewingIncognito && !isViewingGroupsOnly
-                val normalContent = if (normalSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 40.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (normalSelected) pillSelectedColor else Color.Transparent)
-                        .testTag("tab_switcher_normal_segment")
-                        .clickable(onClick = onSelectNormalTabs),
-                    contentAlignment = Alignment.Center
+                BraveTopSegment(
+                    selected = !isViewingIncognito && !isViewingGroupsOnly,
+                    accent = accent,
+                    onClick = onSelectNormalTabs,
+                    contentDescription = if (normalCount > 0) "Tabs ($normalCount)" else "Tabs",
+                    testTag = "tab_switcher_normal_segment"
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
-                            .border(1.8.dp, normalContent, RoundedCornerShape(6.dp)),
+                            .size(24.dp)
+                            .border(2.dp, accent, RoundedCornerShape(7.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (normalCount > 99) "99+" else normalCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                             fontWeight = FontWeight.Bold,
-                            color = normalContent
+                            color = accent
                         )
                     }
                 }
 
-                // 2. Tab Groups 2x2 Grid Segment
-                val groupsSelected = isViewingGroupsOnly && !isViewingIncognito
-                val groupsContent = if (groupsSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 40.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (groupsSelected) pillSelectedColor else Color.Transparent)
-                        .testTag("tab_switcher_groups_segment")
-                        .clickable(onClick = onSelectGroupsOnly),
-                    contentAlignment = Alignment.Center
+                BraveTopSegment(
+                    selected = isViewingGroupsOnly && !isViewingIncognito,
+                    accent = accent,
+                    onClick = onSelectGroupsOnly,
+                    contentDescription = if (groupCount > 0) "Tab groups ($groupCount)" else "Tab groups",
+                    testTag = "tab_switcher_groups_segment"
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.GridView,
-                        contentDescription = if (groupCount > 0) "Tab groups ($groupCount)" else "Tab groups",
-                        tint = groupsContent,
-                        modifier = Modifier.size(23.dp)
-                    )
+                    BraveGrid2x2Icon(color = accent, size = 20.dp)
                 }
 
-                // 3. Incognito Tabs Segment
-                val incognitoSelected = isViewingIncognito
-                val incognitoContent = if (incognitoSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 40.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (incognitoSelected) pillSelectedColor else Color.Transparent)
-                        .testTag("tab_switcher_incognito_segment")
-                        .clickable(onClick = onSelectIncognito),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_incognito),
+                if (showIncognitoSegment) {
+                    BraveTopSegment(
+                        selected = isViewingIncognito,
+                        accent = accent,
+                        onClick = onSelectIncognito,
                         contentDescription = stringResource(R.string.incognito_mode),
-                        tint = incognitoContent,
-                        modifier = Modifier.size(21.dp)
-                    )
-                    if (incognitoCount > 0 && !incognitoSelected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 8.dp)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                        testTag = "tab_switcher_incognito_segment"
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_incognito),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
+        }
+    }
 
-            // Top-Right Shred / Clear Browsing Data Button (matching reference screenshots)
-            IconButton(
-                onClick = onClearBrowsingDataClick,
+    @Composable
+    private fun BraveTopSegment(
+        selected: Boolean,
+        accent: Color,
+        onClick: () -> Unit,
+        contentDescription: String,
+        testTag: String,
+        content: @Composable () -> Unit
+    ) {
+        Column(
+            modifier = Modifier
+                .height(56.dp)
+                .width(52.dp)
+                .clickable(onClick = onClick)
+                .semantics {
+                    this.selected = selected
+                    this.contentDescription = contentDescription
+                }
+                .testTag(testTag),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(48.dp)
-                    .testTag("tab_switcher_shred_data_button")
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_shred_data),
-                    contentDescription = stringResource(R.string.delete_browsing_data),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(25.dp)
-                )
+                content()
+            }
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(2.dp)
+                    .background(if (selected) accent else Color.Transparent)
+            )
+        }
+    }
+
+    @Composable
+    private fun BraveGrid2x2Icon(color: Color, size: Dp) {
+        val cell = size / 2 - 1.dp
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(Modifier.size(cell).background(color, RoundedCornerShape(2.dp)))
+                Box(Modifier.size(cell).background(color, RoundedCornerShape(2.dp)))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(Modifier.size(cell).background(color, RoundedCornerShape(2.dp)))
+                Box(Modifier.size(cell).background(color, RoundedCornerShape(2.dp)))
             }
         }
     }
@@ -2073,25 +2080,31 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onQueryChange: (String) -> Unit,
         placeholderText: String
     ) {
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val barColor = if (isDark) Color(0xFF2B2B2F) else Color(0xFFE4E7ED)
+        val barColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
 
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(50),
             color = barColor,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 0.dp)
-                .height(48.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+                .height(40.dp)
                 .testTag("tab_switcher_search_bar")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 18.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
@@ -2099,7 +2112,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     if (query.isEmpty()) {
                         Text(
                             text = placeholderText,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -2108,10 +2121,10 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         onValueChange = onQueryChange,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        cursorBrush = SolidColor(BraveTabAccent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("tab_switcher_search_input")
@@ -2122,14 +2135,14 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     IconButton(
                         onClick = { onQueryChange("") },
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .testTag("tab_switcher_search_clear")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Clear search",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -2339,11 +2352,19 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         val accentColor = MaterialTheme.colorScheme.primary
         val groupColor = group?.let { parseHexColor(it.colorHex, accentColor) }
-        val activeContainerColor = lerp(Color.White, accentColor, if (isDark) 0.34f else 0.24f)
-        val inactiveContainerColor = if (isDark) Color(0xFF2B2B2F) else Color(0xFFE6E9EF)
-        val cardContainerColor = if (isActive && !isSelectionMode) activeContainerColor else inactiveContainerColor
-        val titleColor = if (isActive && !isSelectionMode) Color(0xFF14171F) else MaterialTheme.colorScheme.onSurface
-        val closeColor = if (isActive && !isSelectionMode) Color(0xFF1E222B) else MaterialTheme.colorScheme.onSurfaceVariant
+
+        // tab_grid_card_background: solid #FFFFFF (light) / #28282A (dark), radius 24dp.
+        // Brave tints the active tab card with the page theme color; Onyx has no per-tab
+        // theme color, so the tab switcher uses the Brave brand orange as its theme.
+        val cardBaseColor = if (isDark) Color(0xFF28282A) else Color(0xFFFFFFFF)
+        val cardContainerColor = if (isActive) {
+            lerp(cardBaseColor, BraveTabAccent, if (isDark) 0.22f else 0.30f)
+        } else {
+            cardBaseColor
+        }
+        // tab_title textColor -> ?default_icon_color -> Material3 onSurface (#1D1B20 / #E6E0E9).
+        val titleColor = MaterialTheme.colorScheme.onSurface
+        val closeColor = MaterialTheme.colorScheme.onSurface
         val cardBorder = when {
             isSelected -> BorderStroke(2.5.dp, accentColor)
             groupColor != null && !isActive -> BorderStroke(1.5.dp, groupColor.copy(alpha = 0.7f))
@@ -2375,10 +2396,9 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
             cardAlpha = (1f - (abs(dragOffsetX) / width).coerceIn(0f, 0.7f))
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxWidth()
-                .height(238.dp)
                 .onSizeChanged { size ->
                     cardWidthPx = size.width.toFloat()
                 }
@@ -2469,200 +2489,236 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 )
         ) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardContainerColor,
-                border = cardBorder,
-                shadowElevation = if (isActive) 3.dp else 0.dp,
-                tonalElevation = 0.dp,
+            // TabUtils.deriveGridCardHeight for this cell:
+            // (cellWidth - 2*cardMargin - 2*thumbMargin) / 0.85 + titleHeight + 2*cardMargin + thumbMargin.
+            val cardHeight = (maxWidth - 24.dp) / 0.85f + 60.dp
+
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(20.dp))
-                    .combinedClickable(
-                        onClick = {
-                            if (!isDismissingTab) onTabClick()
-                        },
-                        onLongClick = if (longClickEnabled) {
-                            { if (!isDismissingTab) onTabLongClick() }
-                        } else null
-                    )
+                    .fillMaxWidth()
+                    .height(cardHeight)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Tab Header (44dp height, favicon + smoothly fading single-line title + close/check)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .padding(start = 12.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (groupColor != null && !isActive) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(groupColor)
-                            )
-                        }
-
-                        if (isLocked) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = closeColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else if (tab.isIncognito) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_incognito),
-                                contentDescription = null,
-                                tint = closeColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else if (faviconBitmap != null) {
-                            Image(
-                                bitmap = faviconBitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                            )
-                        } else {
-                            val isLocal = remember(tab.url) {
-                                LocalFileLoader.isLocalFile(context, tab.url) ||
-                                LocalFileLoader.isPreviewUrl(tab.url)
-                            }
-                            Icon(
-                                painter = painterResource(if (isLocal) R.drawable.ic_file else R.drawable.ic_web),
-                                contentDescription = null,
-                                tint = closeColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        // Title with Chromium/Brave horizontal fade-out edge
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = cardContainerColor,
+                    border = cardBorder,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp) // tab_grid_card_margin
+                        .clip(RoundedCornerShape(24.dp))
+                        .combinedClickable(
+                            onClick = {
+                                if (!isDismissingTab) onTabClick()
+                            },
+                            onLongClick = if (longClickEnabled) {
+                                { if (!isDismissingTab) onTabLongClick() }
+                            } else null
+                        )
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Header (40dp): favicon + fading single-line title.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (isLocked) "Protected Tab" else tab.title.ifBlank { stringResource(R.string.new_tab) },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                                fontWeight = FontWeight.Medium,
-                                color = titleColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip
-                            )
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .width(20.dp)
-                                    .height(22.dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colors = listOf(Color.Transparent, cardContainerColor)
-                                        )
+                                    .fillMaxHeight()
+                                    .padding(
+                                        start = 11.dp, // tab_grid_card_favicon_padding_start
+                                        end = 9.dp    // tab_grid_card_favicon_padding_end
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (groupColor != null && !isActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(groupColor)
                                     )
-                            )
-                        }
+                                }
 
-                        if (isSelectionMode) {
-                            Box(
-                                modifier = Modifier.size(34.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                    contentDescription = if (isSelected) "Selected" else "Not selected",
-                                    tint = if (isSelected) accentColor else closeColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    if (!isDismissingTab) {
-                                        isDismissingTab = true
-                                        onCloseClick()
+                                if (isLocked) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = closeColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else if (tab.isIncognito) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_incognito),
+                                        contentDescription = null,
+                                        tint = closeColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else if (faviconBitmap != null) {
+                                    Image(
+                                        bitmap = faviconBitmap,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                    )
+                                } else {
+                                    val isLocal = remember(tab.url) {
+                                        LocalFileLoader.isLocalFile(context, tab.url) ||
+                                        LocalFileLoader.isPreviewUrl(tab.url)
                                     }
-                                },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.close_tab),
-                                    tint = closeColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Inset Rounded Web Preview Thumbnail (4dp frame around 16dp rounded screenshot)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isLocked) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(32.dp)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Locked",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                )
-                            }
-                        } else if (snapshot != null) {
-                            Image(
-                                bitmap = snapshot.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_app_emblem),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                if (domain.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = domain,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Icon(
+                                        painter = painterResource(if (isLocal) R.drawable.ic_file else R.drawable.ic_web),
+                                        contentDescription = null,
+                                        tint = closeColor,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 44.dp), // tab_grid_card_title_end_margin
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = if (isLocked) "Protected Tab" else tab.title.ifBlank { stringResource(R.string.new_tab) },
+                                    color = titleColor,
+                                    fontSize = 14.sp,   // TextMediumThick textSize
+                                    lineHeight = 20.sp, // TextMediumThick line height
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip
+                                )
+                                // requiresFadingEdge="horizontal" (20dp).
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(20.dp)
+                                        .height(20.dp)
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(Color.Transparent, cardContainerColor)
+                                            )
+                                        )
+                                )
+                            }
                         }
+
+                        // Thumbnail below the title: 4dp start/end/bottom, top 20dp / bottom 12dp radii.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = 20.dp,
+                                        topEnd = 20.dp,
+                                        bottomStart = 12.dp,
+                                        bottomEnd = 12.dp
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLocked) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Locked",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                }
+                            } else if (snapshot != null) {
+                                Image(
+                                    bitmap = snapshot.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    alignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_app_emblem),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    if (domain.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = domain,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // action_button: 48dp touch, 4dp from the item edge, 18dp real Brave X glyph.
+                if (isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                            tint = if (isSelected) accentColor else closeColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isDismissingTab) {
+                                isDismissingTab = true
+                                onCloseClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.brave_tab_close),
+                            contentDescription = stringResource(R.string.close_tab),
+                            colorFilter = ColorFilter.tint(closeColor),
+                            modifier = Modifier
+                                .padding(15.dp)
+                                .size(18.dp)
+                        )
                     }
                 }
             }
@@ -2815,16 +2871,14 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onCloseSelectedTabs: () -> Unit
     ) {
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val fabContainerColor = lerp(Color.White, MaterialTheme.colorScheme.primary, if (isDark) 0.34f else 0.24f)
-        val fabContentColor = Color(0xFF14171F)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.background)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .height(58.dp)
+                .padding(horizontal = 12.dp)
+                .height(56.dp)
         ) {
             if (isSelectionMode) {
                 Row(
@@ -2866,30 +2920,20 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 }
             } else {
-                // Center Rounded-Square '+' FAB (matches reference screenshots)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = fabContainerColor,
-                    shadowElevation = 3.dp,
-                    tonalElevation = 0.dp,
+                // Bottom-Left New Tab '+' button (Brave tab-switcher toolbar)
+                IconButton(
+                    onClick = onNewTabClick,
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .testTag("tab_switcher_new_tab_fab")
-                        .clickable(onClick = onNewTabClick)
+                        .align(Alignment.CenterStart)
+                        .size(48.dp)
+                        .testTag("tab_switcher_new_tab_button")
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
-                            tint = fabContentColor,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
 
                 // Bottom-Right 3-dot Overflow Menu (matches reference screenshots)
