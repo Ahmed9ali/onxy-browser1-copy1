@@ -54,7 +54,6 @@ fun ScriptDetailScreen(
     var selectedGroups by remember(scriptId) { mutableStateOf(originalScript.groupNames.toSet()) }
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
-    var tempEmail by remember(scriptId) { mutableStateOf(originalScript.tempEmail) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
@@ -62,13 +61,13 @@ fun ScriptDetailScreen(
     var stepToEdit by remember { mutableStateOf<RecordedStep?>(null) }
     var showWaitDialog by remember { mutableStateOf(false) }
     var waitInput by remember { mutableStateOf("2") }
-    var waitEditId by remember { mutableStateOf<String?>(null) }   // set while an existing wait step is being edited
     // Loop dialog (add / edit)
     var showLoopDialog by remember { mutableStateOf(false) }
     var loopEditId by remember { mutableStateOf<String?>(null) }
     var loopFromIn by remember { mutableStateOf("1") }
     var loopToIn by remember { mutableStateOf("1") }
     var loopTimesIn by remember { mutableStateOf("5") }
+    var waitEditId by remember { mutableStateOf<String?>(null) }   // a Wait step whose time is being changed
     var loopWaitIn by remember { mutableStateOf("0") }
     // Choice step editor
     var choiceOptionIn by remember { mutableStateOf("") }
@@ -312,13 +311,6 @@ fun ScriptDetailScreen(
                 checked = humanize,
                 onCheckedChange = { humanize = it },
             )
-            Spacer(Modifier.height(8.dp))
-            DdgSwitchRow(
-                title = "Temporary e-mail (Mail.tm)",
-                subtitle = "For sites you own or are allowed to test. Every run gets its own disposable inbox: e-mail boxes are filled with its address and boxes of type \"otp\" with the code from the message. The inbox is deleted when the run ends.",
-                checked = tempEmail,
-                onCheckedChange = { tempEmail = it },
-            )
             Spacer(Modifier.height(24.dp))
             Text(
                 "Web Skeleton Steps",
@@ -509,8 +501,6 @@ fun ScriptDetailScreen(
                         groupNames = selectedGroups.toList(),
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
-                        headless = originalScript.headless,
-                        tempEmail = tempEmail,
                         steps = steps,
                     )
                     AutomationScriptRepository.saveScript(updated)
@@ -545,11 +535,10 @@ fun ScriptDetailScreen(
             onConfirm = {
                 val secs = (waitInput.toLongOrNull() ?: 2L).coerceIn(1L, 300L)
                 val editId = waitEditId
-                steps = if (editId != null) {
-                    // change the time of the wait step that was tapped; its position and id stay the same
-                    steps.map { if (it.id == editId) it.copy(waitMs = secs * 1000, displayLabel = "Wait ${secs}s") else it }
+                if (editId != null) {
+                    steps = steps.map { if (it.id == editId) it.copy(waitMs = secs * 1000, displayLabel = "Wait ${secs}s") else it }
                 } else {
-                    steps + RecordedStep(
+                    steps = steps + RecordedStep(
                         sequenceIndex = steps.size + 1,
                         kind = StepKind.Wait,
                         waitMs = secs * 1000,
@@ -808,6 +797,18 @@ fun ScriptDetailScreen(
                         color = AutomationTheme.colors.text.secondary,
                         fontSize = 14.sp,
                     )
+                    if (step.kind == StepKind.Wait) {
+                        Spacer(Modifier.height(16.dp))
+                        DdgPrimaryButton(
+                            text = "Change wait time",
+                            onClick = {
+                                waitEditId = step.id
+                                waitInput = (step.waitMs / 1000L).coerceAtLeast(1L).toString()
+                                stepToEdit = null
+                                showWaitDialog = true
+                            },
+                        )
+                    }
                     if (step.kind == StepKind.LoopStart) {
                         Spacer(Modifier.height(16.dp))
                         DdgPrimaryButton(
@@ -817,39 +818,6 @@ fun ScriptDetailScreen(
                                 loopTimesIn = step.loopTimes.toString()
                                 stepToEdit = null
                                 showLoopDialog = true
-                            },
-                        )
-                    }
-                    if (step.kind == StepKind.Field) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            "Some boxes only start something when tapped (a mobile-number box that opens a confirm dialog). Turn this step into a plain click on the same element:",
-                            color = AutomationTheme.colors.text.secondary, fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        DdgPrimaryButton(
-                            text = "Treat as button (click only)",
-                            onClick = {
-                                val label = step.ariaLabel.ifBlank { step.placeholder }.ifBlank { "Button" }
-                                steps = steps.map {
-                                    if (it.id == step.id) it.copy(
-                                        kind = StepKind.ClickNext, fieldType = "", dataKey = "", customValue = "",
-                                        buttonLabel = label, displayLabel = label,
-                                    ) else it
-                                }
-                                stepToEdit = null
-                            },
-                        )
-                    }
-                    if (step.kind == StepKind.Wait) {
-                        Spacer(Modifier.height(16.dp))
-                        DdgPrimaryButton(
-                            text = "Change wait time",
-                            onClick = {
-                                waitEditId = step.id
-                                waitInput = (step.waitMs / 1000).coerceIn(1L, 300L).toString()
-                                stepToEdit = null
-                                showWaitDialog = true
                             },
                         )
                     }
@@ -935,7 +903,7 @@ private fun stepSubtitle(step: RecordedStep): String = when {
     step.kind == StepKind.LoopEnd -> "Loop - repeats from the matching Start Loop"
     step.isLoop -> "Type: Loop (repeats a block of steps)"
     step.kind == StepKind.Field && step.fieldType == "choice" ->
-        if (step.dataKey.isNotBlank()) "Choice - from My Data: ${step.dataKey}" else "Choice - picks: ${step.buttonLabel.ifBlank { "(not set)" }}"
+        if (step.dataKey.isNotBlank()) "Choice - from My Data: ${step.dataKey}" else "Choice - picks: ${step.buttonLabel.replace("\u2016", ", ").ifBlank { "(not set)" }}"
     else -> "Type: ${step.kind.name}"
 }
 

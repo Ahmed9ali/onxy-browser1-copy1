@@ -112,7 +112,6 @@ import androidx.compose.ui.semantics.semantics
 import com.onyx.browser.ui.home.rememberFavicon
 import com.onyx.browser.web.LocalFileLoader
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -148,7 +147,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
     private val onTabSelected: (TabItem) -> Unit = {},
     private val onNewTabRequested: (Boolean) -> Unit = {},
     private val onSearchRequested: (() -> Unit)? = null,
-    private val onMainMenuRequested: (() -> Unit)? = null,
     private val initialOpenedGroupId: String? = null,
     private val isDirectGroupPreviewOnly: Boolean = false
 ) : DialogFragment() {
@@ -286,14 +284,6 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
 
         val currentTabs = if (isViewingIncognito) incognitoTabs else normalTabs
         val currentGroups = if (isViewingIncognito) incognitoTabGroups else tabGroups
-
-        // Auto-leave incognito view when the last incognito tab is closed (Brave behavior).
-        LaunchedEffect(incognitoTabs.size, isViewingIncognito) {
-            if (isViewingIncognito && incognitoTabs.isEmpty()) {
-                isViewingIncognito = false
-            }
-        }
-
         val prefs = remember { BrowserPreferences.getInstance(context) }
 
         // Drag-to-reorder / drag-to-merge state for the main grid
@@ -310,7 +300,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 movedThresholdPx = with(density) { 10.dp.toPx() },
                 outsideSlackPx = 0f,
                 allowDropOutside = false,
-                canMerge = { dragged, target -> !isGroupGridKey(dragged) && isGroupGridKey(target) },
+                canMerge = { dragged, _ -> !isGroupGridKey(dragged) },
                 performHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                 contentPaddingStartPx = with(density) { 12.dp.toPx() },
                 mergeStickyMarginPx = with(density) { 8.dp.toPx() },
@@ -438,7 +428,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         isSelectionMode = isSelectionMode,
                         selectedCount = selectedTabIds.size,
                         overflowMenuExpanded = overflowMenuExpanded,
-                        onOverflowClick = { onMainMenuRequested?.invoke() },
+                        onOverflowClick = { overflowMenuExpanded = true },
                         onDismissOverflow = { overflowMenuExpanded = false },
                         onNewTabClick = {
                             if (!isDismissing) {
@@ -529,13 +519,44 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    // Full-width "Search your tabs" pill bar (always visible, exactly like Brave)
+                    // Full-width "Search your tabs" pill bar (switches cleanly to the drop hint pill when merging)
                     if (!isSelectionMode) {
-                        TabSwitcherSearchBar(
-                            query = tabSearchQuery,
-                            onQueryChange = { tabSearchQuery = it },
-                            placeholderText = if (isViewingGroupsOnly) "Search your tab groups" else "Search your tabs"
-                        )
+                        val activeMergeTargetHeader = dragState.mergeTargetKey
+                        if (activeMergeTargetHeader != null) {
+                            val hintText = if (isGroupGridKey(activeMergeTargetHeader)) {
+                                "Drop to add to group"
+                            } else {
+                                "Drop to create tab group"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 0.dp)
+                                    .height(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.testTag("drag_merge_hint_pill")
+                                ) {
+                                    Text(
+                                        text = hintText,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            TabSwitcherSearchBar(
+                                query = tabSearchQuery,
+                                onQueryChange = { tabSearchQuery = it },
+                                placeholderText = if (isViewingGroupsOnly) "Search your tab groups" else "Search your tabs"
+                            )
+                        }
                     }
 
                     val isIncognitoLocked = isViewingIncognito && prefs.isBiometricIncognitoEnabled && !tabManager.isIncognitoUnlocked
@@ -1500,7 +1521,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.brave_ic_more_vert),
+                                imageVector = Icons.Default.MoreVert,
                                 contentDescription = "Group options",
                                 tint = titleColor,
                                 modifier = Modifier.size(18.dp)
@@ -1748,7 +1769,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.brave_ic_more_vert),
+                                    imageVector = Icons.Default.MoreVert,
                                     contentDescription = "Group options",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(24.dp)
@@ -1816,6 +1837,22 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                                 onCloseClick = { onCloseTabClick(tab) }
                                             )
                                         }
+                                    }
+                                }
+                                if (dragState.isOutside) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.inverseSurface,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Release to remove from group",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1923,7 +1960,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // Centered Segmented Pill Switcher (Tabs count | Incognito | Tab Groups 2x2)
+            // Centered Segmented Pill Switcher (Tabs count | Tab Groups 2x2 | Incognito)
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1961,29 +1998,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 }
 
-                // 2. Incognito Tabs Segment (center; shown only when incognito tabs exist)
-                if (incognitoCount > 0 || isViewingIncognito) {
-                    val incognitoSelected = isViewingIncognito
-                    val incognitoContent = if (incognitoSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                    Box(
-                        modifier = Modifier
-                            .size(width = 48.dp, height = 40.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (incognitoSelected) pillSelectedColor else Color.Transparent)
-                            .testTag("tab_switcher_incognito_segment")
-                            .clickable(onClick = onSelectIncognito),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_incognito),
-                            contentDescription = stringResource(R.string.incognito_mode),
-                            tint = incognitoContent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                // 3. Tab Groups 2x2 Grid Segment
+                // 2. Tab Groups 2x2 Grid Segment
                 val groupsSelected = isViewingGroupsOnly && !isViewingIncognito
                 val groupsContent = if (groupsSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 Box(
@@ -2002,9 +2017,39 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                         modifier = Modifier.size(23.dp)
                     )
                 }
+
+                // 3. Incognito Tabs Segment
+                val incognitoSelected = isViewingIncognito
+                val incognitoContent = if (incognitoSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                Box(
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (incognitoSelected) pillSelectedColor else Color.Transparent)
+                        .testTag("tab_switcher_incognito_segment")
+                        .clickable(onClick = onSelectIncognito),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_incognito),
+                        contentDescription = stringResource(R.string.incognito_mode),
+                        tint = incognitoContent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (incognitoCount > 0 && !incognitoSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 8.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
             }
 
-            // Top-Right Shred / Clear Browsing Data Button
+            // Top-Right Shred / Clear Browsing Data Button (matching reference screenshots)
             IconButton(
                 onClick = onClearBrowsingDataClick,
                 modifier = Modifier
@@ -2032,13 +2077,13 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         val barColor = if (isDark) Color(0xFF2B2B2F) else Color(0xFFE4E7ED)
 
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             color = barColor,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 0.dp)
-                .height(44.dp)
+                .height(48.dp)
                 .testTag("tab_switcher_search_bar")
         ) {
             Row(
@@ -2638,7 +2683,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2657,42 +2702,41 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     modifier = Modifier.size(56.dp)
                 )
             } else {
-                Image(
-                    painter = painterResource(R.drawable.ic_tab_switcher_empty_state),
+                Icon(
+                    painter = painterResource(
+                        if (isViewingIncognito) R.drawable.ic_incognito else R.drawable.ic_app_emblem
+                    ),
                     contentDescription = null,
-                    modifier = Modifier.size(130.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(64.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = when {
                     isSearching -> "No matching tabs"
                     isViewingGroupsOnly -> "No tab groups yet"
-                    isViewingIncognito -> stringResource(R.string.tab_switcher_no_tabs)
-                    else -> stringResource(R.string.tab_switcher_no_tabs)
+                    isViewingIncognito -> stringResource(R.string.incognito_tabs)
+                    else -> "No tabs open"
                 },
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp),
-                fontWeight = FontWeight.Normal,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.widthIn(max = 341.dp)
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Text(
                 text = when {
                     isSearching -> "Try a different title or website address"
-                    isViewingGroupsOnly -> "Tap + to create a group"
-                    isViewingIncognito -> stringResource(R.string.tab_switcher_no_tabs_desc)
-                    else -> stringResource(R.string.tab_switcher_no_tabs_desc)
+                    isViewingGroupsOnly -> "Drag one tab onto another or tap + to create a group"
+                    isViewingIncognito -> stringResource(R.string.incognito_privacy_desc)
+                    else -> "Tap + to open a new tab"
                 },
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(max = 341.dp)
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             if (isSearching) {
@@ -2771,6 +2815,8 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
         onCloseSelectedTabs: () -> Unit
     ) {
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val fabContainerColor = lerp(Color.White, MaterialTheme.colorScheme.primary, if (isDark) 0.34f else 0.24f)
+        val fabContentColor = Color(0xFF14171F)
 
         Box(
             modifier = Modifier
@@ -2820,21 +2866,30 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     }
                 }
             } else {
-                // Center New Tab button (Brave: plain 18dp plus, no filled background)
-                Box(
+                // Center Rounded-Square '+' FAB (matches reference screenshots)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = fabContainerColor,
+                    shadowElevation = 3.dp,
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(48.dp)
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .testTag("tab_switcher_new_tab_fab")
-                        .clickable(onClick = onNewTabClick),
-                    contentAlignment = Alignment.Center
+                        .clickable(onClick = onNewTabClick)
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.brave_ic_plus),
-                        contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = if (isViewingGroupsOnly) stringResource(R.string.new_tab_group) else stringResource(R.string.new_tab),
+                            tint = fabContentColor,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
 
                 // Bottom-Right 3-dot Overflow Menu (matches reference screenshots)
@@ -2842,11 +2897,11 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                     IconButton(
                         onClick = onOverflowClick,
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(48.dp)
                             .testTag("tab_switcher_overflow_button")
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.brave_ic_more_vert),
+                            imageVector = Icons.Default.MoreVert,
                             contentDescription = "More options",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(24.dp)
@@ -2867,7 +2922,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             text = {
                                 Text(
                                     text = stringResource(R.string.new_tab),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             },
@@ -2875,12 +2930,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.height(46.dp),
                             onClick = onNewNormalTabMenuClick
                         )
 
@@ -2888,7 +2943,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             text = {
                                 Text(
                                     text = stringResource(R.string.new_incognito_tab),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             },
@@ -2896,12 +2951,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 Icon(
                                     painter = painterResource(R.drawable.ic_incognito),
                                     contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.height(46.dp),
                             onClick = onNewIncognitoTabMenuClick
                         )
 
@@ -2909,7 +2964,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             text = {
                                 Text(
                                     text = stringResource(R.string.new_tab_group),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             },
@@ -2917,12 +2972,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 Icon(
                                     imageVector = Icons.Outlined.DashboardCustomize,
                                     contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.height(46.dp),
                             onClick = onNewTabGroupClick
                         )
 
@@ -2931,7 +2986,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 text = {
                                     Text(
                                         text = "Select tabs",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 },
@@ -2939,12 +2994,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                     Icon(
                                         imageVector = Icons.Outlined.Edit,
                                         contentDescription = null,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(20.dp),
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 },
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.height(46.dp),
                                 onClick = onSelectTabsClick
                             )
                         }
@@ -2954,7 +3009,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 text = {
                                     Text(
                                         text = if (archivedCount > 0) "Archived Tabs ($archivedCount)" else stringResource(R.string.archived_tabs),
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 },
@@ -2962,12 +3017,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                     Icon(
                                         imageVector = Icons.Outlined.Archive,
                                         contentDescription = null,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(20.dp),
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 },
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.height(46.dp),
                                 onClick = onArchivedTabsClick
                             )
                         }
@@ -2991,7 +3046,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                     } else {
                                         stringResource(R.string.close_all_tabs)
                                     },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                     color = closeAllColor
                                 )
                             },
@@ -2999,13 +3054,13 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 Icon(
                                     painter = painterResource(R.drawable.ic_tab_close),
                                     contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(20.dp),
                                     tint = closeAllColor
                                 )
                             },
                             enabled = hasTabs,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.height(46.dp),
                             onClick = onCloseAllTabsClick
                         )
 
@@ -3013,7 +3068,7 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                             text = {
                                 Text(
                                     text = stringResource(R.string.delete_browsing_data),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             },
@@ -3021,12 +3076,12 @@ class TabSwitcherBottomSheet @JvmOverloads constructor(
                                 Icon(
                                     painter = painterResource(R.drawable.ic_shred_data),
                                     contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.height(46.dp),
                             onClick = onClearBrowsingDataClick
                         )
                     }

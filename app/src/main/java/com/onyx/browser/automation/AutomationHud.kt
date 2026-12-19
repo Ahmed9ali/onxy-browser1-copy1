@@ -155,7 +155,7 @@ private fun HudRecordingPanel() {
 }
 
 private val RECORDING_ROW_HEIGHT = 30.dp
-private const val RECORDING_VISIBLE_ROWS = 4
+private const val RECORDING_VISIBLE_ROWS = 3
 
 @Composable
 private fun RecordingCapturePanel(steps: List<RecordedStep>, isPaused: Boolean) {
@@ -435,13 +435,16 @@ private fun HudRunSetupPanel() {
     val selectedGroups = AutomationEngine.hudSelectedGroups
     val selectedDefaultGroup = AutomationEngine.hudSelectedDefaultGroup
     val repeatCount = AutomationEngine.hudRunRepeatCount
+    val needsData = AutomationEngine.scriptNeedsData(script)
 
     HudContainer(title = "Setup Run", subtitle = script.name, onClose = { AutomationEngine.openScriptList() }) {
         
         Column(modifier = Modifier.verticalScroll(rememberScrollState()).weight(1f, fill = false)) {
             Text("Recurring Data", color = AutomationTheme.colors.text.primary, fontFamily = VarelaRound, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
-            if (selectedGroups.isEmpty()) {
+            if (selectedGroups.isEmpty() && !needsData) {
+                Text("This script needs no data: it only repeats the choices it remembers.", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
+            } else if (selectedGroups.isEmpty()) {
                 Text("Data not selected. Edit script to assign data.", color = Color.Red, fontSize = 13.sp)
             } else {
                 Box(modifier = Modifier.fillMaxWidth().background(AutomationTheme.colors.backgrounds.background, RoundedCornerShape(8.dp)).padding(12.dp)) {
@@ -479,7 +482,7 @@ private fun HudRunSetupPanel() {
         }
         
         val missingGroups = selectedGroups.filter { VaultRepository.getGroup(it) == null }
-        val hasNoUnusedData = selectedGroups.isNotEmpty() && selectedGroups.none { VaultRepository.hasUnusedData(it) }
+        val hasNoUnusedData = needsData && selectedGroups.isNotEmpty() && selectedGroups.none { VaultRepository.hasUnusedData(it) }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DdgSecondaryButton(text = "Edit Script", onClick = { AutomationEngine.openScriptEditor(script) }, modifier = Modifier.weight(1f))
@@ -487,7 +490,7 @@ private fun HudRunSetupPanel() {
                 text = "Run", 
                 onClick = { AutomationEngine.startSelectedScriptRun() }, 
                 modifier = Modifier.weight(1f), 
-                enabled = selectedGroups.isNotEmpty() && selectedGroups.any { VaultRepository.hasUnusedData(it) }
+                enabled = !needsData || (selectedGroups.isNotEmpty() && selectedGroups.any { VaultRepository.hasUnusedData(it) })
             )
         }
         
@@ -527,6 +530,20 @@ private fun HudRunningPanel() {
                 DdgPrimaryButton(text = "I Solved the CAPTCHA — Continue", onClick = { AutomationEngine.continueAfterCaptchaResolution() })
                 Spacer(Modifier.height(6.dp))
                 DdgSecondaryButton(text = "Stop Automation", onClick = { AutomationEngine.stopAutomation() })
+            }
+            AutomationState.FILLING -> if (AutomationEngine.hudOtpPrompt != null) {
+                var code by remember { mutableStateOf("") }
+                Text("Enter the verification code you received. The run continues when you tap Continue.", fontFamily = VarelaRound, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(value = code, onValueChange = { code = it.filter { c -> c.isLetterOrDigit() }.take(12) }, singleLine = true,
+                    label = { Text("Verification code") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                DdgPrimaryButton(text = "Continue", onClick = { AutomationEngine.submitOtp(code) })
+                Spacer(Modifier.height(6.dp))
+                DdgSecondaryButton(text = "Stop Automation", onClick = { AutomationEngine.cancelOtp() })
+            } else Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DdgSecondaryButton(text = "Pause", onClick = { AutomationEngine.pauseAutomation() }, modifier = Modifier.weight(1f))
+                DdgSecondaryButton(text = "Stop", onClick = { AutomationEngine.stopAutomation() }, modifier = Modifier.weight(1f))
             }
             AutomationState.WAITING_DATA_EXHAUSTED -> {
                 Text(

@@ -14,7 +14,7 @@ android {
     val envRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
 
     defaultConfig {
-        applicationId = "com.zen.browser"
+        applicationId = "com.onyx.browser.wyclch"
         minSdk = 26
         targetSdk = 35
         versionCode = propVersionCode ?: (if (envRunNumber != null) 1000 + envRunNumber else 1)

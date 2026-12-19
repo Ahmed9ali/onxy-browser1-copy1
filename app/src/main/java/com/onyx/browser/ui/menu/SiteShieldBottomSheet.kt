@@ -307,7 +307,7 @@ fun SiteShieldSheetLayout(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isShieldsActive) "Zen Shields UP" else "Zen Shields DOWN",
+                            text = if (isShieldsActive) "Manta Shields UP" else "Manta Shields DOWN",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface

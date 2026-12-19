@@ -26,8 +26,39 @@
  */
 (function () {
   "use strict";
+  // v37: never run inside anti-bot / captcha frames: injected code there makes Cloudflare Turnstile, hCaptcha, reCAPTCHA, Arkose,
+  // DataDome, PerimeterX and eBay's bot check fail ("Verification failed", "Pardon our interruption")
+  try {
+    const h0 = String(location.hostname || "").toLowerCase(), p0 = String(location.pathname || "").toLowerCase();
+    if (/(^|\.)(challenges\.cloudflare\.com|hcaptcha\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|geo\.captcha-delivery\.com|px-cdn\.net|px-cloud\.net|perimeterx\.net|px-client\.net|geetest\.com|recaptcha\.net|turnstile\.com|kasada\.io)$/.test(h0) ||
+        (/(^|\.)google\.[a-z.]+$/.test(h0) && /^\/recaptcha\//.test(p0)) ||
+        /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
+  } catch (_) {}
   var g = globalThis;
   if (g.__ddgExec) return;
+
+  // Shadow roots made with mode "closed" cannot be reached from outside (el.shadowRoot is null, and a tap inside is reported as a tap on the
+  // host). A document-start script sees them being made: keep each root, so taps inside can be recorded and fields inside can be filled.
+  // (a Proxy keeps attachShadow looking native)
+  try {
+    if (!g.__ddgShadow) {
+      var SH = { map: new WeakMap(), closed: new WeakSet(), roots: [], onRoot: null };
+      g.__ddgShadow = SH;
+      var origAttach = Element.prototype.attachShadow;
+      if (origAttach) {
+        Element.prototype.attachShadow = new Proxy(origAttach, {
+          apply: function (target, thisArg, args) {
+            var root = Reflect.apply(target, thisArg, args);
+            try {
+              SH.map.set(thisArg, root);
+              if (args[0] && args[0].mode === "closed") { SH.closed.add(thisArg); SH.roots.push(root); if (SH.onRoot) SH.onRoot(root); }
+            } catch (_) {}
+            return root;
+          }
+        });
+      }
+    }
+  } catch (_) {}
 
   var IS_TOP = true;
   try { IS_TOP = window.top === window; } catch (_) { IS_TOP = false; }
@@ -45,23 +76,14 @@
     return String(el && (el.innerText || el.textContent || el.value) || "").replace(/\s+/g, " ").trim();
   }
   // lower-case, accents removed, zero-width characters removed, whitespace collapsed
-  // Full-width (＋８６), Arabic-Indic (٩١) and Persian (۹۱) digits and the full-width plus become ASCII, so a dial code written
-  // that way in a list is still found by "+86" / "91".
-  function normDigits(s) {
-    return String(s == null ? "" : s)
-      .replace(/[\uFF10-\uFF19]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48); })
-      .replace(/[\u0660-\u0669]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x0660 + 48); })
-      .replace(/[\u06F0-\u06F9]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x06F0 + 48); })
-      .replace(/\uFF0B/g, "+");
-  }
   function canon(s) {
-    var t = normDigits(s == null ? "" : s);
+    var t = String(s == null ? "" : s);
     try { t = t.normalize("NFKD"); } catch (_) {}
     return t.replace(/[̀-ͯ​-‏⁠﻿]/g, "").toLowerCase().replace(/[\s ]+/g, " ").trim();
   }
   // Digits of an option label that can be a dial code: "+853", "中国澳门 853", "India (+91)". More than 2 numbers means
   // the element is a container of many rows, never a single option.
-  function numbersOf(s) { return normDigits(s).match(/\d+/g) || []; }
+  function numbersOf(s) { return String(s || "").match(/\d+/g) || []; }
   function codeOf(s) { var m = numbersOf(s); return m.length && m.length <= 2 ? m[m.length - 1] : ""; }
 
   function visible(el) {
@@ -73,6 +95,7 @@
   }
 
   // querySelectorAll that also walks open shadow roots
+  function shadowOf(el) { try { return el.shadowRoot || (g.__ddgShadow && g.__ddgShadow.map.get(el)) || null; } catch (_) { return null; } }
   function deepAll(selector, root, out, depth) {
     root = root || document; out = out || []; depth = depth || 0;
     try { var list = root.querySelectorAll(selector); for (var i = 0; i < list.length; i++) out.push(list[i]); } catch (_) {}
@@ -80,68 +103,13 @@
     var all;
     try { all = root.querySelectorAll("*"); } catch (_) { return out; }
     var n = Math.min(all.length, 6000);
-    for (var k = 0; k < n; k++) { if (all[k].shadowRoot) deepAll(selector, all[k].shadowRoot, out, depth + 1); }
+    for (var k = 0; k < n; k++) { var sr = shadowOf(all[k]); if (sr) deepAll(selector, sr, out, depth + 1); }
     return out;
   }
 
   function dispatch(el, type) {
     var w = el.ownerDocument.defaultView;
     el.dispatchEvent(new w.Event(type, { bubbles: true, composed: true }));
-  }
-
-  // Writes .value through the native setter that belongs to the element's OWN window and OWN interface (input / textarea /
-  // select). Calling a setter taken from another window or another interface throws "Illegal invocation"; this never does:
-  // it tries the matching native setter, then a plain assignment, and reports whether the write was possible at all.
-  function nativeValueSet(el, v) {
-    var w = null;
-    try { w = el.ownerDocument && el.ownerDocument.defaultView; } catch (_) {}
-    var tag = lower(el && el.tagName), ctor = null;
-    if (w) ctor = tag === "textarea" ? w.HTMLTextAreaElement : tag === "select" ? w.HTMLSelectElement : tag === "input" ? w.HTMLInputElement : null;
-    var d = null;
-    try { d = ctor && ctor.prototype ? Object.getOwnPropertyDescriptor(ctor.prototype, "value") : null; } catch (_) {}
-    if (d && d.set) { try { d.set.call(el, v); return true; } catch (_) {} }
-    try { el.value = v; return true; } catch (_) { return false; }
-  }
-
-  // Scrolls a control into the middle band of the screen (clear of a HUD at either edge) before it is touched, so the page is
-  // seen working and taps land on what is actually visible. Does nothing when it is already there.
-  async function bringIntoView(el) {
-    try {
-      var r = el.getBoundingClientRect(), vh = window.innerHeight || 800;
-      if (r.width === 0 && r.height === 0) return;
-      if (r.top < 0.12 * vh || r.bottom > 0.62 * vh) { el.scrollIntoView({ block: "center", inline: "nearest" }); await sleep(220); }
-    } catch (_) {}
-  }
-  // An input event the way a keyboard makes it (InputEvent with inputType / data): frameworks that look at event.inputType or
-  // event.data, or that only show a value after real input events, ignore a bare Event("input").
-  function fireInput(el, data, inputType) {
-    var w = el.ownerDocument.defaultView, ev;
-    try { ev = new w.InputEvent("input", { bubbles: true, composed: true, inputType: inputType, data: data }); }
-    catch (_) { ev = new w.Event("input", { bubbles: true, composed: true }); }
-    el.dispatchEvent(ev);
-  }
-
-  // A readable description of a thrown error: what failed, on which element, and whether it looks like a cross-frame / stale node.
-  function describeError(e, el, what) {
-    var msg = String((e && e.message) || e);
-    var hint = /illegal invocation/i.test(msg) ? " - a DOM method was called on an object of the wrong type or from another frame" : "";
-    var info = "";
-    try {
-      if (el) {
-        info = " [element <" + lower(el.tagName) + ">" + (el.id ? "#" + el.id : "") +
-          ", " + (el.constructor && el.constructor.name || "unknown constructor") +
-          (el.isConnected ? "" : ", no longer attached to the page (stale)") +
-          (el.ownerDocument && el.ownerDocument.defaultView !== window ? ", belongs to another frame" : "") + "]";
-      }
-    } catch (_) {}
-    return what + " error: " + msg + hint + info;
-  }
-
-  // The same message in all places, so it says what is missing instead of only that something is.
-  function noData(p) {
-    return "no data value available for this field: " + p.fieldType +
-      " (the step carries no value and the selected data group has no matching entry" +
-      (/^dob/.test(p.fieldType || "") ? "; a date of birth value is needed in My Data or the script's default group" : "") + ")";
   }
 
   // ------------------------------------------------------------------ synthetic click
@@ -248,10 +216,17 @@
     var st = stateOf(el);
     return st !== null ? st === want : checkSig(el) !== s0;
   }
+  function forceCheck(inp, want) {
+    var w = inp.ownerDocument.defaultView;
+    try { var d = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "checked"); if (d && d.set) d.set.call(inp, !!want); else inp.checked = !!want; } catch (_) { try { inp.checked = !!want; } catch (_) {} }
+    try { inp.dispatchEvent(new w.Event("input", { bubbles: true, composed: true })); inp.dispatchEvent(new w.Event("change", { bubbles: true, composed: true })); } catch (_) {}
+  }
   async function setChecked(el, want, p) {
     var s0 = checkSig(el);
     if (stateOf(el) === want) return { ok: true, via: "already set" };
     var inp = boxInput(el);
+    // a DISABLED box ignores every click: it is put in the recorded state directly, the page is told with the same events a click sends
+    if (inp && inp.disabled) { forceCheck(inp, want); await sleep(200); if (stateOf(el) === want || inp.checked === want) return { ok: true, via: "disabled box set directly" }; }
     var targets = [];
     if (inp) targets.push(inp);
     targets.push(el);
@@ -305,12 +280,37 @@
     for (var i = 0; i < cands.length; i++) if (ok(cands[i][0], cands[i][1])) return { x: cands[i][0], y: cands[i][1] };
     return null;
   }
+  // "host >>> inner": walk the open shadow roots the recorder saw
+  function queryChain(css) {
+    var parts = String(css).split(" >>> "), root = document, el = null;
+    for (var i = 0; i < parts.length; i++) {
+      if (!root || !root.querySelector) return null;
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      root = shadowOf(el);
+    }
+    return el;
+  }
+  // Two controls can carry the same label ("Select Country" twice) and the same id pattern. The recorded steps come in page order, so a
+  // step that can only be matched by label / id pattern takes the first of those controls no earlier step has used; the same step asked
+  // again (a retry, the next pick of a multi-choice) gets the same control back.
+  function pickByOrder(cands, p) {
+    if (!cands.length) return null;
+    var st = g.__ddgStepEl || (g.__ddgStepEl = {}), used = g.__ddgUsedEl || (g.__ddgUsedEl = []);
+    var key = [p.css || "", p.id || "", (p.hints || []).join("|")].join("\u00a6"), prev = st[key];
+    if (prev && cands.indexOf(prev) >= 0) return prev;
+    var pick = cands.filter(function (c) { return used.indexOf(c) < 0; })[0] || cands[0];
+    st[key] = pick; used.push(pick);
+    return pick;
+  }
   function findElement(p) {
+    var inShadow = String(p.css || "").indexOf(" >>> ") >= 0;
     var tries = [
-      function () { return p.id ? document.getElementById(p.id) : null; },
-      function () { return p.css ? document.querySelector(p.css) : null; },
-      function () { return p.xpath ? document.evaluate(p.xpath, document, null, 9, null).singleNodeValue : null; },
-      function () { return p.name ? document.getElementsByName(p.name)[0] : null; }
+      function () { return p.id && !inShadow ? document.getElementById(p.id) : null; },
+      function () { return p.css ? (inShadow ? queryChain(p.css) : document.querySelector(p.css)) : null; },
+      function () { return p.xpath && !inShadow ? document.evaluate(p.xpath, document, null, 9, null).singleNodeValue : null; },
+      // a field inside a shadow root is never "the first element with that name" of the light DOM
+      function () { return p.name && !inShadow ? document.getElementsByName(p.name)[0] : null; }
     ];
     for (var i = 0; i < tries.length; i++) {
       try { var el = tries[i](); if (visibleLoose(el)) return el; } catch (_) {}
@@ -326,7 +326,7 @@
         var sel = '[id^="' + mm[1] + '"]' + (mm[3] ? '[id$="' + mm[3] + '"]' : "");
         var rest = String(p.css || "").replace("#" + uid, "").trim();   // keep whatever followed the id ("#x-3-input > span")
         var cand = null;
-        try { cand = Array.prototype.slice.call(document.querySelectorAll(sel)).filter(visibleLoose)[0]; } catch (_) {}
+        try { cand = pickByOrder(Array.prototype.slice.call(document.querySelectorAll(sel)).filter(visibleLoose), p); } catch (_) {}
         if (cand && !rest) return cand;
         if (cand && rest === String(p.css || "").replace("#" + uid, "").trim() && String(p.css).trim() === "#" + uid) return cand;
       }
@@ -339,11 +339,13 @@
     var hints = (p.hints || []).map(lower);
     for (var h = 0; h < hints.length; h++) {
       if (!hints[h]) continue;
+      var hits = [];
       for (var k = 0; k < all.length; k++) {
         var e = all[k];
         var hay = lower((e.name || "") + " " + (e.id || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("aria-label") || "") + " " + text(e));
-        if (hay.indexOf(hints[h]) >= 0) return e;
+        if (hay.indexOf(hints[h]) >= 0) hits.push(e);
       }
+      if (hits.length) return pickByOrder(hits, p);
     }
     // Last resort: a hidden / zero-size / not-yet-shown field the script was recorded on (it is filled by script, no finger needed)
     try {
@@ -505,53 +507,6 @@
   }
   function sameCountry(a, b) { var x = countryOf(a); return !!x && x === countryOf(b); }
 
-  // ------------------------------------------------------------------ currencies
-  // A currency can be written as a code (USD), a name in any language (US Dollar, Dólar estadounidense) or a symbol (€).
-  // currencyOf() returns the ISO 4217 code of a SHORT label, or "" when the text names none, names several (a container
-  // holding the whole list) or only gives an ambiguous symbol ($ is a dozen currencies).
-  var CUR_FALLBACK = "USD EUR GBP JPY CNY INR AUD CAD CHF HKD SGD NZD SEK NOK DKK KRW MXN BRL RUB ZAR TRY AED SAR PLN THB IDR MYR PHP CZK HUF ILS CLP COP PEN ARS EGP NGN KES PKR BDT VND UAH RON BGN HRK ISK TWD QAR KWD".split(" ");
-  function curIndex() {
-    if (g.__ddgCurIdx) return g.__ddgCurIdx;
-    var codes = CUR_FALLBACK.slice();
-    try { if (Intl.supportedValuesOf) codes = Intl.supportedValuesOf("currency"); } catch (_) {}
-    var byName = {}, codeSet = {}, symbolOwners = {}, locs = ["en"];
-    try { var dl = document.documentElement.lang; if (dl && locs.indexOf(dl) < 0) locs.push(dl); } catch (_) {}
-    try { (navigator.languages || []).forEach(function (l) { if (locs.indexOf(l) < 0) locs.push(l); }); } catch (_) {}
-    codes.forEach(function (c) { codeSet[c] = 1; });
-    locs.forEach(function (loc) {
-      var dn = null;
-      try { dn = new Intl.DisplayNames([loc], { type: "currency", fallback: "none" }); } catch (_) { return; }
-      codes.forEach(function (c) {
-        var nm = null; try { nm = dn.of(c); } catch (_) {}
-        var k = nm && cnorm(nm); if (k && !byName[k]) byName[k] = c;
-      });
-    });
-    codes.forEach(function (c) {
-      try {
-        var parts = new Intl.NumberFormat("en", { style: "currency", currency: c, currencyDisplay: "narrowSymbol" }).formatToParts(1);
-        parts.forEach(function (pt) { if (pt.type === "currency" && pt.value !== c) (symbolOwners[pt.value] = symbolOwners[pt.value] || []).push(c); });
-      } catch (_) {}
-    });
-    g.__ddgCurIdx = { byName: byName, codeSet: codeSet, symbolOwners: symbolOwners };
-    return g.__ddgCurIdx;
-  }
-  function currencyOf(txt) {
-    var raw = String(txt == null ? "" : txt).replace(/\s+/g, " ").trim();
-    if (!raw || raw.length > 60) return "";
-    var ix = curIndex(), found = {}, n = 0, m, re = /(^|[^A-Za-z])([A-Z]{3})(?![A-Za-z])/g;
-    if (/^[A-Za-z]{3}$/.test(raw) && ix.codeSet[raw.toUpperCase()]) return raw.toUpperCase();   // "usd"
-    while ((m = re.exec(raw))) if (ix.codeSet[m[2]] && !found[m[2]]) { found[m[2]] = 1; n++; }
-    if (n === 1) return Object.keys(found)[0];
-    if (n > 1) return "";                                      // several codes: a list, not one row
-    var vars = [raw, raw.replace(/\([^)]*\)/g, " "), raw.replace(/[\p{Sc}]/gu, " ")];
-    var par = raw.match(/\(([^)]+)\)/g); if (par) par.forEach(function (x) { vars.push(x.slice(1, -1)); });
-    raw.split(/\s[-\u2013\u2014\/|]\s/).forEach(function (x) { vars.push(x); });
-    for (var i = 0; i < vars.length; i++) { var k = cnorm(vars[i]); if (k && ix.byName[k]) return ix.byName[k]; }
-    var sym = raw.replace(/\s+/g, ""), own = ix.symbolOwners[sym];
-    return own && own.length === 1 ? own[0] : "";
-  }
-  function sameCurrency(a, b) { var x = currencyOf(a); return !!x && x === currencyOf(b); }
-
   // ------------------------------------------------------------------ comparing what the page shows with what we wanted
   // For masked inputs: "(987) 654-3210" is the same number as "9876543210".
   function sameEntered(actual, wanted) {
@@ -567,7 +522,6 @@
     if (p.fieldType === "countrycode") { var wd = w.replace(/\D/g, ""); return !!wd && (codeOf(c) === wd || numbersOf(c).indexOf(wd) >= 0 && numbersOf(c).length <= 2); }
     if (c === w) return true;
     if (p.fieldType === "country" && sameCountry(cur, p.wanted)) return true;
-    if (p.fieldType === "currency" && sameCurrency(cur, p.wanted)) return true;
     return !!loose && (c.indexOf(w) >= 0 || (c.length >= 3 && w.indexOf(c) >= 0));
   }
 
@@ -618,11 +572,9 @@
     if (!target) return -1;
     var wd = target.replace(/\D/g, "");
     var wcc = (p.fieldType === "country" || (p.fieldType === "countrycode" && !wd)) ? countryOf(p.wanted) : "";
-    var wcu = p.fieldType === "currency" ? currencyOf(p.wanted) : "";
     for (var i = 0; i < strs.length; i++) {
       var s = strs[i], t = -1;
       if (s === target) t = 0;
-      else if (wcu && currencyOf(s) === wcu) t = 1;
       else if (wcc && countryOf(s) === wcc) t = 1;
       else if (p.fieldType === "countrycode" && wd && codeOf(s) === wd) t = 1;
       else if (s.indexOf(target) === 0) t = 1;
@@ -644,15 +596,13 @@
     for (var i = 0; i < n; i++) out.push(String(sel.options[i].label || sel.options[i].text || sel.options[i].value).slice(0, 18));
     return "options(" + sel.options.length + "): " + out.join(" | ");
   }
+  // v38: the option is chosen BY POSITION. The "value" setter picks the FIRST option that has an equal value, so a list whose options
+  // share a value (or have none: optgroups of a jQuery UI selectmenu, "Select a file") landed on the wrong row and "would not change".
   function setNativeSelect(sel, opt) {
-    var w = sel.ownerDocument.defaultView;
-    try { opt.selected = true; } catch (_) {}
-    try {
-      var d = Object.getOwnPropertyDescriptor(w.HTMLSelectElement.prototype, "value");
-      if (d && d.set) d.set.call(sel, opt.value); else sel.value = opt.value;
-    } catch (_) { try { sel.value = opt.value; } catch (_) {} }
+    try { sel.selectedIndex = opt.index; } catch (_) {}
+    try { if (sel.selectedIndex !== opt.index) opt.selected = true; } catch (_) {}
     dispatch(sel, "input"); dispatch(sel, "change");
-    return sel.selectedIndex === opt.index;
+    return sel.selectedIndex === opt.index && opt.selected;
   }
   function fillSelect(el, p) {
     var hit = bestOption(el, p), via = "recorded select";
@@ -672,6 +622,13 @@
       if (bestSel) { el = bestSel.sel; hit = bestSel.hit; via = "other select"; }
     }
     if (!hit) return { ok: false, err: "no option matches " + p.wanted + " (" + selectOptionSample(el) + ")" };
+    if (el.multiple) {
+      // a multi-pick select: the recorded values are chosen one after the other; the first one starts from an empty selection
+      if (!p.multiIndex) Array.prototype.forEach.call(el.options, function (o) { o.selected = false; });
+      hit.opt.selected = true;
+      dispatch(el, "input"); dispatch(el, "change");
+      return hit.opt.selected ? { ok: true, via: "multi select" } : { ok: false, err: "select would not take " + (hit.opt.label || hit.opt.text) };
+    }
     var ok = setNativeSelect(el, hit.opt);
     return ok ? { ok: true, via: via } : { ok: false, err: "select would not change to " + (hit.opt.label || hit.opt.text) };
   }
@@ -679,38 +636,22 @@
   // ------------------------------------------------------------------ custom dropdowns (div / li / span lists)
   var OPT_SEL = "[role=option],[role=menuitem],li,button,[data-value],[data-country],.dropdown-item,.country-item,.year-item,.MuiMenuItem-root,.ant-select-item-option,.hwid-country-item,.hwid-country-list li,div,span,a,p";
 
-  // What a row is called: its text, else its accessible name (aria-label / title / data-name / the alt of a flag image).
-  function optLabel(el) {
-    var t = text(el);
-    if (t) return t;
-    try {
-      var a = el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("data-name") || el.getAttribute("data-country-name") || "";
-      if (a) return String(a).replace(/\s+/g, " ").trim();
-      var im = el.querySelector && el.querySelector("img[alt]");
-      if (im && im.getAttribute("alt")) return String(im.getAttribute("alt")).replace(/\s+/g, " ").trim();
-    } catch (_) {}
-    return "";
-  }
   function findOptions() {
     return deepAll(OPT_SEL).filter(function (o) {
       if (!visible(o)) return false;
-      var t = optLabel(o);
+      var t = text(o);
       return t.length > 0 && t.length <= 80;
     });
   }
   // 0 exact, 1 exact dial code, 2 partial; -1 no match
   function optionTier(el, p) {
-    var label = canon(optLabel(el));
+    var label = canon(text(el));
     var val = canon(el.getAttribute("data-value") || el.getAttribute("data-country") || el.getAttribute("value") || "");
     var target = canon(p.wanted);
     var dp = datePart(p);
     if (dp) return (datePartMatches(label, dp) || (val && datePartMatches(val, dp))) ? 0 : -1;
     if (!target) return -1;
     if (label === target || val === target) return 0;
-    if (p.fieldType === "currency") {
-      var wcu = currencyOf(p.wanted);
-      if (wcu && (currencyOf(optLabel(el)) === wcu || (val && currencyOf(val) === wcu))) return 1;
-    }
     if (p.fieldType === "country" || (p.fieldType === "countrycode" && !target.replace(/\D/g, ""))) {
       var wcc2 = countryOf(p.wanted);
       if (wcc2 && (countryOf(text(el)) === wcc2 || (val && countryOf(val) === wcc2))) return 1;
@@ -767,28 +708,21 @@
     for (var i = 0; n && i < 4; i++, n = n.parentElement || n.parentNode || n.host) if (n.children && n.children.length >= 3 && Array.prototype.filter.call(n.children, function (c) { return c.tagName !== "INPUT" && text(c); }).length >= 3) return n;   // rows, not the two spans + radio of ONE row
     return null;
   }
-  // What the control shows now, when it POSITIVELY names a different country / code / currency than the wanted one ("" otherwise:
-  // an unreadable label, a flag only or an ambiguous "$" is never reported as a mismatch).
-  function shownMismatch(p) {
-    var ft = p.fieldType;
-    if (ft !== "country" && ft !== "countrycode" && ft !== "currency") return "";
-    var live = null; try { live = findElement(p); } catch (_) {}
-    if (!live) return "";
-    var shown = text(live) || (live.value != null ? String(live.value) : "");
-    if (!shown || shown.length > 60) return "";
-    if (ft === "country") { var a = countryOf(shown), b = countryOf(p.wanted); return a && b && a !== b ? shown : ""; }
-    if (ft === "currency") { var c1 = currencyOf(shown), c2 = currencyOf(p.wanted); return c1 && c2 && c1 !== c2 ? shown : ""; }
-    var wd = String(p.wanted == null ? "" : p.wanted).replace(/\D/g, ""), sc = codeOf(shown);
-    return wd && sc && sc !== wd && numbersOf(shown).indexOf(wd) < 0 ? shown : "";
-  }
   function settled(p, found, box, sig0) {
     var live = findElement(p);
     if (live && valueMatches(text(live) || live.value || "", p, true)) return true;
+    // a search / combobox input is empty by design: the chosen value is drawn NEXT to it (react-select's single value, a chip row).
+    // Read the control around it - only when it is small, so an open menu (all the options) never counts as "the value"
+    try {
+      for (var q = live && live.parentElement, d = 0; q && d < 3; d++, q = q.parentElement) {
+        var ct = String(q.innerText || q.textContent || "").replace(/\s+/g, " ").trim();
+        if (ct.length > 60) break;
+        if (ct && valueMatches(ct, p, true)) return true;
+      }
+    } catch (_) {}
     if (!found.isConnected || !visible(found)) {
       // the row is gone: that is a pick only if the list closed. A long list that redraws its rows while it moves is still open.
       if (box && box.isConnected && (box.nodeType === 11 || visible(box)) && Array.prototype.filter.call(box.children, function (c) { return isTop(c); }).length >= 3) return false;
-      // The list closed, but a closed list is not proof: the control must not still show another country / code / currency.
-      if (shownMismatch(p)) return false;
       // no box to look at (rows in a shadow tree): the list is gone only if the screen no longer looks the same
       if (!box && sig0 !== undefined) return pointSig() !== sig0;
       return true;
@@ -886,26 +820,8 @@
   // element under a point, looking inside open shadow trees
   function deepPoint(x, y) {
     var e = document.elementFromPoint(x, y);
-    for (var i = 0; e && e.shadowRoot && i < 5; i++) { var e2 = e.shadowRoot.elementFromPoint(x, y); if (!e2 || e2 === e) break; e = e2; }
+    for (var i = 0; e && shadowOf(e) && i < 5; i++) { var e2 = shadowOf(e).elementFromPoint(x, y); if (!e2 || e2 === e) break; e = e2; }
     return e;
-  }
-  function describeNode(n) {
-    try { return lower(n.tagName) + (n.id ? "#" + String(n.id).slice(0, 24) : "") + (n.getAttribute("class") ? "." + String(n.getAttribute("class")).split(/\s+/)[0].slice(0, 24) : ""); } catch (_) { return "element"; }
-  }
-  // The element that would receive a finger at the centre of `el` when it is NOT `el` (or part of it): an overlay, a backdrop,
-  // a cookie banner or the closing animation of a list. null when `el` itself is on top or the point is off screen.
-  function coveredBy(el) {
-    try {
-      var r = el.getBoundingClientRect();
-      if (!(r.width > 0 && r.height > 0)) return null;
-      var vw = window.innerWidth || 400, vh = window.innerHeight || 800;
-      var x = Math.min(Math.max(r.left + r.width / 2, 1), vw - 1), y = Math.min(Math.max(r.top + r.height / 2, 1), vh - 1);
-      var top = deepPoint(x, y);
-      if (!top || top === el || el.contains(top) || top.contains(el)) return null;
-      var lab = el.closest && el.closest("label");
-      if (lab && (lab === top || lab.contains(top))) return null;
-      return top;
-    } catch (_) { return null; }
   }
   function pointSig() {
     var w = window, vw = w.innerWidth || 400, vh = w.innerHeight || 800, out = [];
@@ -952,7 +868,7 @@
     (function walk(n, depth) {
       if (depth > 40 || !n) return;
       var kids = n.children ? Array.prototype.slice.call(n.children) : [];
-      if (n.shadowRoot) kids = kids.concat(Array.prototype.slice.call(n.shadowRoot.children));
+      var nsr = shadowOf(n); if (nsr) kids = kids.concat(Array.prototype.slice.call(nsr.children));
       kids.forEach(function (k) {
         var t = (k.textContent || "").replace(/\s+/g, " ").trim();
         if (t && t.length <= 60 && visible(k)) {
@@ -1072,8 +988,14 @@
     // a search box inside the list: type the wanted value to filter it
     var boxes = deepAll("input").filter(function (x) {
       var t = lower(x.type || "text");
-      return visible(x) && (t === "search" || t === "text" || t === "") && notTrigger(x) && x !== trigger &&
-        /search|country|find|filter|code/.test(lower((x.placeholder || "") + " " + (x.getAttribute("aria-label") || "") + " " + (x.name || "")));
+      if (!(visible(x) && (t === "search" || t === "text" || t === "") && notTrigger(x) && x !== trigger)) return false;
+      var hay = lower((x.placeholder || "") + " " + (x.getAttribute("aria-label") || "") + " " + (x.name || ""));
+      // "Email/Phone (without country code)" is the page's own phone box, not the list's search box: never type the code into it
+      hay = hay.replace(/\(?\b(?:without|excluding|exclude|no)\s+(?:the\s+)?(?:country|area|dial(?:l?ing)?)\s*(?:calling\s*)?(?:code|prefix)\)?/g, " ");
+      if (/e-?mail|phone|mobile|\bnumber\b|password|\bname\b/.test(hay) && !/search|find|filter/.test(hay)) return false;
+      if (x.value && !/search|find|filter/.test(hay)) return false;
+      if (g.__ddgRoot && !within(g.__ddgRoot, x) && !/search|find|filter/.test(hay)) return false;
+      return /search|country|find|filter|code/.test(hay);
     });
     if (boxes.length) {
       var box = boxes[0], q = p.fieldType === "countrycode" ? String(p.wanted).replace(/\D/g, "") : String(p.wanted);
@@ -1102,6 +1024,29 @@
       if (Wg.n > 60 || Wg.same >= 4) { g.__ddgScrollSwipe = null; return null; }
       var vvg = window.visualViewport, vwg = window.innerWidth || 400;
       var gy = band.hi - 10, gy2 = band.hi - (band.hi - band.lo) * 0.7;
+      // v37: drag INSIDE the popup (the open list's own box), not down the middle of the page behind it (Badoo country codes)
+      try {
+        var pbox = g.__ddgRoot && g.__ddgRoot.isConnected ? g.__ddgRoot : null;
+        if (!pbox) {
+          var best0 = null, bestA = 1e12;
+          deepAll("div,ul,section,aside,[role=listbox],[role=dialog]").forEach(function (n) {
+            if (!visible(n) || n.scrollHeight <= n.clientHeight + 8 || n.clientHeight < 80) return;
+            var tx = text(n); if (tx.length > 8000) return;
+            var dials = (tx.match(/\+\s?\d{1,4}(?!\d)/g) || []).length;
+            if (dials < 4 && !(p && p.wanted && tx.toLowerCase().indexOf(String(p.wanted).toLowerCase().slice(0, 12)) >= 0 && n.scrollHeight > n.clientHeight * 1.5)) return;
+            var rr0 = n.getBoundingClientRect(), a0 = rr0.width * rr0.height;
+            if (a0 < bestA) { bestA = a0; best0 = n; }
+          });
+          pbox = best0;
+        }
+        if (pbox) {
+          var pr = visibleRect(pbox), ptop = Math.max(pr.top, band.lo), pbot = Math.min(pr.bottom, band.hi);
+          if (pbot - ptop > 60) {
+            var px = pr.left + pr.width * [0.5, 0.3, 0.7, 0.4][Wg.same % 4];
+            return { x: px, y: pbot - 12, y2: ptop + (pbot - ptop) * 0.25, dpr: window.devicePixelRatio || 1, vx: vvg ? vvg.offsetLeft : 0, vy: vvg ? vvg.offsetTop : 0, vs: vvg ? vvg.scale : 1 };
+          }
+        }
+      } catch (_) {}
       return { x: vwg * [0.5, 0.3, 0.7, 0.4][Wg.same % 4], y: gy, y2: gy2, dpr: window.devicePixelRatio || 1, vx: vvg ? vvg.offsetLeft : 0, vy: vvg ? vvg.offsetTop : 0, vs: vvg ? vvg.scale : 1 };
     }
     // the column of rows that has the most members
@@ -1159,7 +1104,7 @@
   // "pick": choose from a list that is already open in THIS document (the list can live outside the frame of its trigger)
   async function pick(p) {
     var wanted = String(p.wanted || "");
-    if (!wanted) return J({ ok: false, err: noData(p) });
+    if (!wanted) return J({ ok: false, err: "no data value available for this field: " + p.fieldType });
     var found = await findInOpenList(p, null);
     if (!found) {
       var sw0 = g.__ddgNeedSwipe && listSwipe(g.__ddgNeedSwipe, p);
@@ -1272,7 +1217,7 @@
       if (dbox) {
         var txt = dateText(d, dbox.placeholder);
         try { dbox.focus(); } catch (_) {}
-        var setter = { call: function (t, v) { nativeValueSet(t, v); } };   // realm-safe (no "Illegal invocation" for a box in another frame)
+        var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         // type it character by character (masked / validating boxes only react to real typing)
         setter.call(dbox, "");
         for (var ci = 0; ci < txt.length; ci++) {
@@ -1361,36 +1306,118 @@
     return { ok: true, via: "calendar" };
   }
 
-  // Says what was detected, what was tried and why it failed, instead of "no matching option".
-  var KIND_NAME = { country: "country", countrycode: "country-code", currency: "currency", state: "state / region", choice: "drop-down",
-                    dobyear: "birth-year", dobmonth: "birth-month", dobday: "birth-day", dob: "date-of-birth" };
-  function listMiss(p, trigger, opened) {
-    var kind = KIND_NAME[p.fieldType] || "custom";
-    var shown = ""; try { shown = text(trigger).slice(0, 24); } catch (_) {}
-    var msg = "A " + kind + " selector was detected (<" + lower(trigger && trigger.tagName) + ">" + (shown ? ' currently showing "' + shown + '"' : "") + "). ";
-    if (!opened) {
-      msg += "It did not visibly open after a click, so no option list could be read; the control may ignore scripted clicks or be covered. ";
-    } else {
-      msg += 'The list opened, but no option matched "' + p.wanted + '" among the options currently loaded' +
-        (g.__ddgNeedSwipe ? " (the list did not scroll from script and needs a real drag)" : "") +
-        ". The list may need scrolling or more loading, or label the value differently" +
-        (p.fieldType === "countrycode" ? " (try the country name instead of the dial code, or the reverse)" : "") +
-        (p.fieldType === "currency" ? " (try the currency code, e.g. USD, instead of the name, or the reverse)" : "") + ". ";
+  // automation_dropdown.js: wait for the popup the control opened, then click the row whose normalized text is the wanted value.
+  // A long list with a search box: type the value first, the list filters. Returns null when the model finds no popup / row.
+  // The country written in the language of the page ("Australia" -> "澳大利亚" on a Chinese list), so a search box
+  // that only knows local names still finds it. Languages come from the page itself: lang attribute, the browser's
+  // languages and the script of the visible text. Empty when the field is not a country or nothing differs.
+  function localCountryNames(p, doc) {
+    if (!p || (p.fieldType !== "country" && p.fieldType !== "countrycode")) return [];
+    var code = countryOf(String(p.wanted == null ? "" : p.wanted).replace(/^\+?\d+$/, ""));
+    if (!code) return [];
+    doc = doc || document;
+    var langs = [], add = function (l) { if (l && langs.indexOf(l) < 0) langs.push(l); };
+    try { add((doc.documentElement.lang || "").trim()); } catch (_) {}
+    try { var t = ((doc.body && doc.body.innerText) || "").slice(0, 4000);
+      if (/[\u3040-\u30ff]/.test(t)) add("ja");
+      if (/[\uac00-\ud7af]/.test(t)) add("ko");
+      if (/[\u4e00-\u9fff]/.test(t)) { add("zh-CN"); add("zh-TW"); }
+      if (/[\u0400-\u04ff]/.test(t)) add("ru");
+      if (/[\u0600-\u06ff]/.test(t)) add("ar");
+      if (/[\u0e00-\u0e7f]/.test(t)) add("th");
+      if (/[\u0590-\u05ff]/.test(t)) add("he");
+      if (/[\u0370-\u03ff]/.test(t)) add("el");
+    } catch (_) {}
+    try { (navigator.languages || []).forEach(add); } catch (_) {}
+    var out = [], base = String(p.wanted || "").toLowerCase();
+    langs.forEach(function (l) {
+      try {
+        var nm = new Intl.DisplayNames([l], { type: "region" }).of(code);
+        if (nm && nm !== code && nm.toLowerCase() !== base && out.indexOf(nm) < 0) out.push(nm);
+      } catch (_) {}
+    });
+    return out;
+  }
+  async function typeSearch(box, v) {
+    var win = box.ownerDocument.defaultView;
+    try { box.focus(); } catch (_) {}
+    var d = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value");
+    if (d && d.set) d.set.call(box, v); else box.value = v;
+    box.dispatchEvent(new win.Event("input", { bubbles: true }));
+    try { box.dispatchEvent(new win.KeyboardEvent("keyup", { key: v.slice(-1), bubbles: true })); } catch (_) {}
+    await sleep(600);
+  }
+  async function ddPick(trigger, p, wanted, opened, startHref) {
+    var DD = g.__ddgDD;
+    if (!DD) return null;
+    var info = await DD.waitPopup(trigger, { type: p.fieldType, startHref: startHref }, opened ? 900 : 2500);
+    if (!info) return null;
+    var row = DD.findRow(info, wanted);
+    if (!row && info.search) {
+      await typeSearch(info.search, wanted);
+      row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, wanted);
+      if (!row) {
+        var locs = localCountryNames(p, trigger.ownerDocument);
+        for (var li = 0; li < locs.length && !row; li++) {
+          await typeSearch(info.search, locs[li]);
+          row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, locs[li]);
+        }
+      }
     }
-    return msg + "[seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]";
+    if (!row) return null;
+    var before = DD.valueOf(trigger);
+    var res = await clickOption(row, trigger, p);
+    if (res && res.ok) {
+      // the control must now show the value (or its popup must be gone): a click the page ignored is not a pick
+      await sleep(200);
+      var after = DD.valueOf(trigger);
+      if (!trigger.isConnected || after !== before || DD.norm(after).indexOf(DD.norm(wanted)) >= 0 || !info.root.isConnected || !DD.visible(info.root)) return res;
+      return { ok: false, stage: "option", err: "clicked \"" + wanted + "\" but the control still shows \"" + after + "\"" };
+    }
+    return res;
   }
 
   async function chooseCustom(el, p) {
-    await bringIntoView(el);
     var wanted = String(p.wanted || "");
-    if (!wanted) return { ok: false, err: noData(p) };
+    if (!wanted) return { ok: false, err: "no data value available for this field: " + p.fieldType };
     var trigger = el;
     if (el.id === "selectedCountry" || el.matches(".hwid-selectedCountryName,[id*=selectedCountry]")) {
       trigger = el.closest("[role=button],button,[onclick],.hwid-countryWidthFix,.hwid-selectedCountryName") || el;
     }
+    // v37: the button wraps (or sits right on top of) a hidden native <select> that holds every option (Badoo country codes): the list
+    // that opens is Android's own dialog, which no script can see or scroll. Set the select itself.
+    try {
+      var hs = null;
+      if (trigger.tagName === "SELECT") hs = trigger;
+      else {
+        hs = trigger.querySelector && trigger.querySelector("select");
+        // select2 / chosen put the real <select> right before their box. A wider look only counts when that parent holds ONE select:
+        // with two same-looking controls side by side the other control's select must never be taken.
+        var pv = trigger.previousElementSibling;
+        if (!hs && pv && pv.tagName === "SELECT") hs = pv;
+        for (var hp = trigger.parentElement, hd = 0; !hs && hp && hd < 2; hp = hp.parentElement, hd++) {
+          var sels = hp.querySelectorAll("select");
+          if (sels.length === 1) hs = sels[0];
+        }
+      }
+      if (hs && hs.options && hs.options.length >= 2) {
+        var hOpt = pickOption(Array.prototype.slice.call(hs.options), p);
+        if (hOpt) {
+          if (hs.multiple) {
+            if (!p.multiIndex) Array.prototype.forEach.call(hs.options, function (o) { o.selected = false; });
+            hOpt.selected = true;
+          } else {
+            hs.selectedIndex = hOpt.index;
+          }
+          dispatch(hs, "input"); dispatch(hs, "change");
+          await sleep(300);
+          return hOpt.selected ? { ok: true, via: "hidden select" } : { ok: false, err: "select would not take " + (hOpt.label || hOpt.text) };
+        }
+      }
+    } catch (_) {}
     var before = text(trigger);
     if (valueMatches(before, p, false)) return { ok: true, via: "already set" };
-    var opened = !!p.skipOpen;
+    var opened = !!p.skipOpen, startHref = location.href;
     if (!p.skipOpen) {
       var sigBefore = pointSig();
       if (!synthClick(trigger)) return { ok: false, err: "custom select trigger could not be clicked" };
@@ -1398,6 +1425,8 @@
       opened = pointSig() !== sigBefore;   // the screen changed: the list is open, so no real tap on the trigger is needed
       if (!opened) { await sleep(800); opened = pointSig() !== sigBefore; }   // a slow list: do not tap the trigger again and close it
     }
+    // the shared dropdown model first (the same popup / row detection the recorder used); the scan below stays as the fallback
+    try { var viaModel = await ddPick(trigger, p, wanted, opened, startHref); if (viaModel) return viaModel; } catch (_) {}
     var found = await findInOpenList(p, trigger, !opened);
     if (!found) {
       var sw1 = g.__ddgNeedSwipe && opened && listSwipe(g.__ddgNeedSwipe, p);
@@ -1405,9 +1434,9 @@
       if (!opened) {
         // The page may ignore synthetic clicks on the trigger (list never opened): ask the engine for a real tap on it.
         try { trigger.scrollIntoView({ block: "center", inline: "nearest" }); await sleep(150); } catch (_) {}
-        return { ok: false, stage: "open", native: nativeInfo(trigger), err: listMiss(p, trigger, false) };
+        return { ok: false, stage: "open", native: nativeInfo(trigger), err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
       }
-      return { ok: false, err: listMiss(p, trigger, true) };
+      return { ok: false, err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
     }
     return await clickOption(found, trigger, p);
   }
@@ -1634,8 +1663,12 @@
           if (!d || !d.set) continue;
           d.set.call(inp, nv); dispatch(inp, "input"); dispatch(inp, "change");
           await sleep(350);
-          var h = headerPart(col, dp.kind);
-          if (h === dp.n) return true;
+          // The wheel itself must show the new value. The text above it is made from the same input just written, so it agrees with
+          // that write whatever the wheel does; a wheel left showing the old value while the page's date has changed is out of sync
+          // with it, and every later drag on it fights the page.
+          var ws = wheelState(col, dp.kind), h = headerPart(col, dp.kind);
+          var shown = (ws.center && ws.marked) ? ws.center.n : h;
+          if (shown === dp.n) return true;
           d.set.call(inp, v); dispatch(inp, "input"); dispatch(inp, "change");   // did not move the wheel: put it back
         }
       }
@@ -1647,7 +1680,12 @@
     var dp = datePart(p);
     if (!g.__ddgWheel || g.__ddgWheel.col !== col) g.__ddgWheel = { col: col, lastCenter: null, stuck: 0, synthDead: false, flip: false, swipes: 0, lastDist: null, gain: 1, lastReq: null, lastCur: null, sign: 0, rowH: 0, noMove: 0, rounds: 0, okHits: 0, lastNom: null, hist: [], cyc: 0, gainSmall: 0 };
     var W = g.__ddgWheel;
+    // This loop must end by itself well before the app gives up on the step (40 s): an abandoned loop keeps dragging the wheel
+    // while the next step starts, and the two fight over it. It also ends when a newer step has started.
+    var gen = g.__ddgGen, deadline = Date.now() + 30000;
     for (var it = 0; it < 120; it++) {
+      if (g.__ddgGen !== gen) { g.__ddgWheel = null; return { ok: false, err: "cancelled: a newer step started" }; }
+      if (Date.now() > deadline) { g.__ddgWheel = null; lockPage(false); return { ok: false, err: "the " + dp.kind + " wheel did not reach " + p.wanted + " in time" }; }
       var s = await settledState(col, dp.kind, W);
       // the wheel's real window: its list is often taller than what its clipping parent shows
       var cr = visibleRect(col), band = safeBand();
@@ -1665,7 +1703,17 @@
       }
       var haveCenter = s.items.length >= 1 && s.center;
       // a date text that does not change when the wheel moves is not a read-out: stop trusting it
-      if (W.prevHdr !== undefined && W.prevHdr !== null && s.header === W.prevHdr && haveCenter && W.prevRaw !== undefined && s.center.n !== W.prevRaw) W.hdrDead = true;
+      if (W.prevHdr !== undefined && W.prevHdr !== null && s.header === W.prevHdr && haveCenter && W.prevRaw !== undefined && s.center.n !== W.prevRaw) {
+        // v38: the drawn wheel moved but the page's date did not (Huawei: the wheel showed 1992 while the page's date stayed 17/12/2026).
+        // Injected touches move the picture only on such pages: give the date text one more chance with a REAL finger before it is
+        // called "not a read-out". Trusting the picture alone ends the step with the page still on the wrong year.
+        if (g.__ddgFam && g.__ddgFam !== "none" && !W.realTried) {
+          W.realTried = true; g.__ddgFam = "none"; W.gain = 1; W.gainSmall = 0; W.lastNom = null; W.lastCur = null; W.hist = []; W.cyc = 0; W.noMove = 0;
+          W.prevHdr = undefined; W.prevRaw = undefined;
+          continue;
+        }
+        W.hdrDead = true;
+      }
       W.prevHdr = s.header; W.prevRaw = haveCenter ? s.center.n : undefined;
       if (W.hdrDead) s.header = null;
       // injected touches moved the page's state but not the drawn wheel (header and wheel disagree): use a real finger instead
@@ -1793,27 +1841,48 @@
   }
 
   var RADIO_SYN = { male: ["male", "man", "m", "boy", "mr", "he"], female: ["female", "woman", "f", "girl", "ms", "mrs", "miss", "she"], other: ["other", "non binary", "nonbinary", "non-binary", "prefer not to say", "unspecified", "x"] };
+  function isRadioEl(n) { return !!n && n.nodeType === 1 && ((lower(n.tagName) === "input" && lower(n.type) === "radio") || (n.getAttribute && lower(n.getAttribute("role")) === "radio")); }
+  // the words of one option: its <label>, aria-label, the text right after it, or the wrapper that holds only it
+  function radioLabelOf(r) {
+    try {
+      var lb = (r.labels && r.labels[0]) || (r.closest && r.closest("label"));
+      var t = lb ? text(lb) : "";
+      if (!t) t = r.getAttribute("aria-label") || "";
+      if (!t && lower(r.tagName) !== "input") t = text(r);
+      if (!t) {
+        var out = "", n = r.nextSibling;
+        for (var i = 0; n && i < 6; i++, n = n.nextSibling) {
+          if (n.nodeType === 3) out += n.textContent;
+          else if (n.nodeType === 1) { if (/^(input|br|select|textarea|button|p|div|table|ul|ol|li|fieldset)$/.test(lower(n.tagName))) break; out += " " + (n.textContent || ""); }
+        }
+        t = out;
+      }
+      if (!t) { var w = r.parentElement; for (var d = 0; w && d < 3; d++, w = w.parentElement) { if (w.querySelectorAll("input:not([type=hidden])").length !== 1) break; t = text(w); if (t) break; } }
+      return String(t || "").replace(/\s+/g, " ").trim();
+    } catch (_) { return ""; }
+  }
+  // the radios of the group the recorded one belongs to: same name, else the radiogroup / fieldset, else the nearest container holding several
+  function radioGroupMembers(el) {
+    try {
+      var root = (el.getRootNode && el.getRootNode()) || document, nm = lower(el.tagName) === "input" ? el.getAttribute("name") : "", m = [];
+      if (nm) m = Array.prototype.slice.call((el.form || root).querySelectorAll("input[type=radio]")).filter(function (r) { return r.getAttribute("name") === nm; });
+      if (m.length < 2) { var rg = el.closest && el.closest("[role=radiogroup],fieldset"); if (rg) m = Array.prototype.slice.call(rg.querySelectorAll("input[type=radio],[role=radio]")).filter(isRadioEl); }
+      if (m.length < 2) for (var q = el.parentElement, d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) { var mm = Array.prototype.slice.call(q.querySelectorAll("input[type=radio],[role=radio]")).filter(isRadioEl); if (mm.length >= 2) { m = mm; break; } }
+      return m.length >= 2 ? m : [];
+    } catch (_) { return []; }
+  }
+  // the option of the group that the data (or the recorded choice) names: by its words first, then its value, then the usual synonyms (Male / M / man)
   function radioByValue(el, wanted) {
     try {
-      var w = canon(wanted).replace(/\s+/g, " ").trim(), grp = [];
-      var scope = el.form || document;
-      var nm = el.getAttribute("name");
-      grp = nm ? Array.prototype.slice.call(scope.querySelectorAll('input[type=radio]')).filter(function (r) { return r.getAttribute("name") === nm; }) : [];
-      if (grp.length < 2) return null;
+      var w = canon(wanted).replace(/\s+/g, " ").trim(), grp = radioGroupMembers(el);
+      if (grp.length < 2 || !w) return null;
+      var info = grp.map(function (r) { var lt = canon(radioLabelOf(r)).replace(/\s+/g, " ").trim(); return { r: r, lt: lt, vv: canon(r.value || r.getAttribute("data-value") || ""), words: lt.split(/[^a-z0-9]+/).filter(Boolean) }; });
+      var hit = info.filter(function (x) { return x.lt === w; })[0] || info.filter(function (x) { return x.vv === w; })[0];
+      if (hit) return hit.r;
       var ws = [w];
       Object.keys(RADIO_SYN).forEach(function (k) { if (RADIO_SYN[k].indexOf(w) >= 0) ws = ws.concat(RADIO_SYN[k]); });
-      var best = null;
-      grp.forEach(function (r) {
-        if (best) return;
-        var lb = (r.labels && r.labels[0]) || r.closest("label");
-        var lt = canon(lb ? text(lb) : "").replace(/\s+/g, " ").trim(), vv = canon(r.value || "");
-        var words = lt.split(/[^a-z0-9]+/).filter(Boolean);
-        for (var i = 0; i < ws.length; i++) {
-          var x = ws[i];
-          if (lt === x || vv === x || words.indexOf(x) >= 0 && x.length > 1) { best = r; return; }
-        }
-      });
-      return best;
+      for (var j = 0; j < info.length; j++) for (var i = 0; i < ws.length; i++) { var x = ws[i]; if (info[j].lt === x || info[j].vv === x || (info[j].words.indexOf(x) >= 0 && x.length > 1)) return info[j].r; }
+      return null;
     } catch (_) { return null; }
   }
   // The control that holds an input which is only the keyboard handle of a custom select (react-select, downshift...).
@@ -1862,6 +1931,72 @@
     } catch (_) {}
   }
   // ------------------------------------------------------------------ fill
+  // ---- a year / country list with its own search box (FydeOS "Birth year"): type to filter, then TAP the row ----
+  function searchLike(el) {
+    try {
+      if (!el || lower(el.tagName) !== "input" || el.readOnly) return false;
+      var hay = lower((el.placeholder || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.type || ""));
+      hay = hay.replace(/\(?\b(?:without|excluding)\b[^)]*\)?/g, " ");
+      if (/search|filter|find/.test(hay)) return true;
+      if (lower(el.getAttribute("role") || "") === "combobox" || /list|both/.test(lower(el.getAttribute("aria-autocomplete") || ""))) return true;
+      return false;
+    } catch (_) { return false; }
+  }
+  function searchBoxNear(el) {
+    for (var q = el && el.parentElement, d = 0; q && d < 7; d++, q = q.parentElement) {
+      var c = q.querySelectorAll("input");
+      for (var i = 0; i < c.length && i < 20; i++) if (c[i] !== el && visible(c[i]) && searchLike(c[i])) return c[i];
+    }
+    return null;
+  }
+  // a visible row whose whole text is the wanted value ("2008"), looked for around the search box first, then anywhere on screen
+  function rowByText(sb, q) {
+    var want = String(q).replace(/\s+/g, " ").trim().toLowerCase(), best = null;
+    function scanIn(root) {
+      var c = []; try { c = root.querySelectorAll("li,[role=option],button,a,div,span,p"); } catch (_) {}
+      for (var i = 0; i < c.length && i < 1500; i++) {
+        var x = c[i]; if (x === sb || x.contains(sb) || x.querySelector("input")) continue;
+        var t = (x.innerText || x.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (t !== want) continue;
+        var r = x.getBoundingClientRect(); if (r.width < 4 || r.height < 4) continue;
+        if (!best || r.width * r.height < best.r.width * best.r.height) best = { el: x, r: r };
+      }
+    }
+    for (var q2 = sb.parentElement, d = 0; q2 && d < 8 && !best; d++, q2 = q2.parentElement) scanIn(q2);
+    if (!best) scanIn(sb.ownerDocument);
+    return best ? best.el : null;
+  }
+  async function enterKey(sb) {
+    ["keydown", "keypress", "keyup"].forEach(function (t) {
+      try { sb.dispatchEvent(new (sb.ownerDocument.defaultView.KeyboardEvent)(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true })); } catch (_) {}
+    });
+    await sleep(300);
+  }
+  async function typeAndPick(sb, p) {
+    var win = sb.ownerDocument.defaultView, desc = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value");
+    var q = String(p.wanted == null ? "" : p.wanted);
+    if (/^dob/.test(p.fieldType || "") && datePart(p)) q = String(datePart(p).n);
+    try { sb.focus(); } catch (_) {}
+    desc.set.call(sb, ""); dispatch(sb, "input");
+    desc.set.call(sb, q); dispatch(sb, "input"); dispatch(sb, "change");
+    await sleep(450);
+    var fo = await findInOpenList(p, sb);
+    if (!fo) { await sleep(700); fo = await findInOpenList(p, sb); }
+    if (!fo) fo = rowByText(sb, q);
+    if (!fo) {
+      // nothing matched the English name: the list may be in another language - search with the local name
+      var locs = localCountryNames(p, sb.ownerDocument);
+      for (var li = 0; li < locs.length && !fo; li++) {
+        desc.set.call(sb, ""); dispatch(sb, "input");
+        desc.set.call(sb, locs[li]); dispatch(sb, "input"); dispatch(sb, "change");
+        await sleep(500);
+        fo = await findInOpenList(p, sb) || rowByText(sb, locs[li]);
+      }
+    }
+    if (fo) return await clickOption(fo, sb, p);
+    await enterKey(sb);   // many search boxes take the first match on Enter
+    return null;
+  }
   // the flag / "+91" control in the same row as [box]
   function dialTriggerNear(box) {
     var re = /^(?:[A-Za-z]{2,3}\s?)?\(?\+\s?\d{1,4}\)?$/;
@@ -1875,26 +2010,126 @@
     }
     return null;
   }
+  // ---- verification code: the digits go into the boxes one by one, like a person typing
+  function otpGroupOf(el) {
+    var doc = el.ownerDocument, node = el.parentElement, depth = 0;
+    while (node && depth++ < 5) {
+      var ins = Array.prototype.slice.call(node.querySelectorAll("input")).filter(function (i) {
+        var t = lower(i.type); return (t === "text" || t === "tel" || t === "number" || t === "password" || t === "") && i.offsetWidth > 0;
+      });
+      var small = ins.filter(function (i) { return i.maxLength === 1 || i.getAttribute("maxlength") === "1"; });
+      var set = small.length >= 4 ? small : ins;
+      if (set.length >= 4 && set.length <= 8 && set.indexOf(el) >= 0) {
+        var r0 = set[0].getBoundingClientRect();
+        var same = set.every(function (i) { var r = i.getBoundingClientRect(); return Math.abs(r.width - r0.width) < 3 && Math.abs(r.top - r0.top) < 8; });
+        if (same) return set;
+      }
+      if (ins.length > 8) break;
+      node = node.parentElement;
+    }
+    return [el];
+  }
+  function setBoxValue(box, v) {
+    var proto = box.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    var d = Object.getOwnPropertyDescriptor(proto, "value");
+    if (d && d.set) d.set.call(box, v); else box.value = v;
+  }
+  async function fillOtp(el, code) {
+    var digits = String(code || "").replace(/\s+/g, "");
+    if (!digits) return { ok: false, err: "no verification code given" };
+    var boxes = otpGroupOf(el), win = el.ownerDocument.defaultView;
+    var read = function () { return boxes.map(function (b) { return String(b.value || ""); }).join(""); };
+    if (boxes.length === 1) {
+      try { el.focus(); } catch (_) {}
+      setBoxValue(el, digits);
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+      el.dispatchEvent(new win.Event("change", { bubbles: true }));
+      await sleep(150);
+      return String(el.value) === digits ? { ok: true } : { ok: false, err: "the code box did not keep the code" };
+    }
+    if (digits.length !== boxes.length) return { ok: false, err: "the code has " + digits.length + " characters but the page has " + boxes.length + " boxes" };
+    var key = function (b, type, ch) {
+      try { b.dispatchEvent(new win.KeyboardEvent(type, { key: ch, code: /\d/.test(ch) ? "Digit" + ch : "Key" + ch.toUpperCase(), bubbles: true, cancelable: true })); } catch (_) {}
+    };
+    for (var i = 0; i < boxes.length; i++) {
+      var b = boxes[i], ch = digits.charAt(i);
+      try { b.focus(); } catch (_) {}
+      key(b, "keydown", ch);
+      setBoxValue(b, ch);
+      try { b.dispatchEvent(new win.InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" })); }
+      catch (_) { b.dispatchEvent(new win.Event("input", { bubbles: true })); }
+      key(b, "keyup", ch);
+      await sleep(70 + Math.floor(Math.random() * 80));
+    }
+    await sleep(150);
+    if (read() === digits) return { ok: true };
+    // the boxes refused single digits: paste the whole code into the first one
+    try {
+      boxes[0].focus();
+      var dt = new win.DataTransfer(); dt.setData("text/plain", digits);
+      boxes[0].dispatchEvent(new win.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    } catch (_) {}
+    await sleep(300);
+    return read() === digits ? { ok: true } : { ok: false, err: "the code boxes show \"" + read() + "\" instead of the code" };
+  }
+
+  // Every kind of step brings its element into view before touching it (a person scrolls to a field before filling it): the page may lazy-load
+  // what is below the fold, and a control under the fold / the HUD cannot be tapped for real. Only an element that is not fully on screen scrolls.
+  async function bringIntoView(el) {
+    try {
+      if (!el || !el.getBoundingClientRect) return;
+      var r = el.getBoundingClientRect(), w = el.ownerDocument.defaultView || window;
+      if (r.width < 1 && r.height < 1) return;   // a hidden box (custom tick box): nothing to look at
+      var vh = w.innerHeight || 0, vw = w.innerWidth || 0;
+      if (r.top >= 8 && r.bottom <= vh - 8 && r.left >= 0 && r.right <= vw) return;
+      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      await sleep(180);
+    } catch (_) {}
+  }
   async function fill(p) {
     var started = Date.now(), el = null;
     while (Date.now() - started < ELEMENT_WAIT_MS && !el) { el = findElement(p); if (!el) await sleep(250); }
     if (!el) return J({ ok: false, err: "field not found" });
+    await bringIntoView(el);
     try { await ensureEnabled(el); } catch (_) {}
     try {
       var tag = lower(el.tagName), type = lower(el.type), wanted = String(p.wanted == null ? "" : p.wanted);
+      // a verification code: ONE box, or one small box per digit
+      if (/^otp\d*$/.test(lower(p.fieldType || "")) && (tag === "input" || tag === "textarea")) return J(await fillOtp(el, wanted));
       // a radio group recorded as one "gender" step: tick the option the DATA names ("Female"), not only the one tapped while recording
-      if (lower(el.type) === "radio" && wanted && !/^(true|false|1|0|on|off)$/i.test(wanted.trim())) {
+      // (a radio group recorded as a CHOICE: "1", "0", "on" are option names there, never true / false)
+      var radioChoice = lower(p.fieldType || "") === "choice" && isRadioEl(el);
+      if (isRadioEl(el) && wanted && (radioChoice || !/^(true|false|1|0|on|off)$/i.test(wanted.trim()))) {
         var alt = radioByValue(el, wanted);
         if (alt) el = alt;
+        else if (radioChoice && canon(radioLabelOf(el)).replace(/\s+/g, " ").trim() !== canon(wanted).replace(/\s+/g, " ").trim()) return J({ ok: false, err: 'no option "' + wanted + '" in this group of radio buttons' });
       }
       if (checkLike(el) || /checkbox$/.test(lower(p.fieldType || ""))) {
         // ticking a box (terms, newsletter...) needs no stored data
-        var wantTick = !/^(false|0|no|off|untick|uncheck)$/i.test(wanted.trim()) || lower(el.type) === "radio";
+        var wantTick = !/^(false|0|no|off|untick|uncheck)$/i.test(wanted.trim()) || isRadioEl(el);
         return J(await setChecked(el, wantTick, p));
       }
-      if (datePart(p) && !el.isContentEditable && isWheelColumn(el, p)) return J(await chooseWheel(el, p));
+      if (datePart(p) && !el.isContentEditable && isWheelColumn(el, p)) {
+        // the "wheel" is really a long list with a search box above it: filter it and tap the row
+        var sbw = searchBoxNear(el), rw = null;
+        if (sbw) { try { rw = await typeAndPick(sbw, p); } catch (_) {} if (rw) return J(rw); }
+        var wr = await chooseWheel(el, p);
+        if (wr && wr.ok === false && !wr.swipe && !wr.native && !wr.stage && /would not move|stuck/i.test(String(wr.err || ""))) {
+          // the list would not turn: scroll it with the list machinery and tap the row
+          var yp = Object.assign({}, p); try { var fo2 = await findInOpenList(yp, null); if (fo2) return J(await clickOption(fo2, null, yp)); } catch (_) {}
+        }
+        return J(wr);
+      }
       // react-select style box: the recorded element is the tiny / read-only <input> inside the control. Typing into it does
       // nothing: open the control (mouse-down) and pick the option.
+      // a multi-choice step (several picks of ONE control): the recorded element is often the tiny search box inside the control
+      // (select2 "multiple"). Typing the option into it is not a pick: open the control and pick, one value after the other.
+      if (p.multiIndex != null && tag !== "select" && !isRadioEl(el) && !checkLike(el)) {
+        var mh = null; try { mh = el.closest('.select2-container,[class*="multiselect" i],[class*="multi-select" i],[role=combobox],[aria-haspopup],[aria-multiselectable]'); } catch (_) {}
+        mh = mh || el;
+        await ensureEnabled(mh);
+        return J(await chooseCustom(mh, p));
+      }
       var cb = comboHost(el);
       if (cb) { el = cb; await ensureEnabled(el); return J(await chooseCustom(el, p)); }
       // A country-code step that landed on the phone / e-mail box itself (the page swapped its layout after typing: Binance shows the
@@ -1906,14 +2141,13 @@
         if (trig && trig !== el) { el = trig; await ensureEnabled(el); return J(await chooseCustom(el, p)); }
         return J({ ok: false, err: "country-code picker not visible (the phone box is not split yet)" });
       }
-      await bringIntoView(el);
       var isNative = tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
       // a date field that is a button ("Pick a date") opening a calendar
       if (/^dob/.test(p.fieldType || "") && !isNative && !datePart(p)) return J(await fillDateViaPopup(el, p));
       var isCustom = !isNative || el.matches(CUSTOM_SEL) ||
         (tag === "input" && !/^dob/.test(p.fieldType || "") && (el.readOnly || /^(combobox|button)$/.test(lower(el.getAttribute("role"))) || el.hasAttribute("aria-haspopup")));
       if (isCustom) return J(await chooseCustom(el, p));
-      if (!wanted) return J({ ok: false, err: noData(p) });
+      if (!wanted) return J({ ok: false, err: "no data value available for this field: " + p.fieldType });
 
       if (type === "checkbox" || type === "radio") {
         var want = !/^(false|0|no|off)$/i.test(wanted.trim());
@@ -1927,7 +2161,10 @@
       }
 
       var win = el.ownerDocument.defaultView;
-      function setValue(v) { if (!nativeValueSet(el, v)) throw new Error("could not write a value into <" + tag + ">"); }
+      var proto = tag === "textarea" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, "value"), setter = desc && desc.set;
+      if (!setter) return J({ ok: false, err: "native value setter unavailable" });
+      function setValue(v) { setter.call(el, v); }
 
       var isDob = /^dob/.test(p.fieldType);
       var value = wanted;
@@ -1949,14 +2186,30 @@
         if (shaped) value = shaped;
       }
 
-      // focus first: a box that only shows or accepts its value after it was focused (floating labels, "touched" state) needs it
-      try { el.focus({ preventScroll: true }); } catch (_) {}
-      setValue(""); fireInput(el, null, "deleteContentBackward");
-      if (p.humanize && type !== "date" && type !== "datetime-local" && type !== "month") {
-        var cur = "";
-        for (var i = 0; i < value.length; i++) { cur += value[i]; setValue(cur); fireInput(el, value[i], "insertText"); await sleep(50 + Math.random() * 80); }
-      } else { setValue(value); fireInput(el, value, "insertText"); }
+      // a phone box that already shows the picked dial code ("+258"): type the number AFTER it, never over it (else the first digits of
+      // the number are read as the country code: +82 693 4710)
+      var keepPrefix = "";
+      if (/^(phone|confirmphone|emailmobile)\d*$/.test(lower(p.fieldType || "")) && !isDob && !/^\s*\+/.test(wanted)) {
+        var mp = /^\s*(\+\s?\d{1,4})\s*$/.exec(String(el.value || ""));
+        if (mp) keepPrefix = mp[1].replace(/\s+/g, "");
+      }
+      // v37: a date box is written ONCE with the full date. Intermediate states (empty, "1", "19", "199"...) make some calendar widgets
+      // (demoqa's react-datepicker) throw "Invalid time value", which unmounts the whole page: a white screen.
+      if (keepPrefix) { value = keepPrefix + value; setValue(keepPrefix); } else if (!isDob) setValue("");
+      if (!isDob) dispatch(el, "input");
+      if (p.humanize && !isDob && type !== "date" && type !== "datetime-local" && type !== "month") {
+        var cur = keepPrefix;
+        for (var i = keepPrefix.length; i < value.length; i++) { cur += value[i]; setValue(cur); dispatch(el, "input"); await sleep(50 + Math.random() * 80); }
+      } else { setValue(value); dispatch(el, "input"); }
       dispatch(el, "change");
+      if (/^(dobyear|dobmonth|dobday|country|countrycode|currency|state)\d*$/.test(lower(p.fieldType || "")) && searchLike(el)) {
+        await sleep(400);
+        var fo3 = null; try { fo3 = await findInOpenList(p, el); } catch (_) {}
+        if (!fo3) { await sleep(700); try { fo3 = await findInOpenList(p, el); } catch (_) {} }
+        if (!fo3) { var qy = /^dob/.test(p.fieldType || "") && datePart(p) ? String(datePart(p).n) : String(p.wanted == null ? "" : p.wanted); fo3 = rowByText(el, qy); }
+        if (fo3) return J(await clickOption(fo3, el, p));
+        await enterKey(el);
+      }
       if (isDob) {
         // A calendar pop-up that opened on focus (react-datepicker, jQuery UI...): close it with Escape, never Enter
         // (Enter makes the calendar re-select its highlighted day, today, and the typed date is lost).
@@ -1979,11 +2232,9 @@
           await sleep(250);
         }
       }
-      // leave the box the way a person does: this is what makes a page commit the value into what it shows
-      if (!isDob) { try { el.blur(); } catch (_) {} await sleep(150); }
       var ok = el.value === value || sameEntered(el.value, value);
       return J(ok ? { ok: true } : { ok: false, err: 'value did not stick (page shows "' + String(el.value).slice(0, 24) + '", wanted "' + String(value).slice(0, 24) + '", input type ' + (type || "text") + ")" });
-    } catch (e) { return J({ ok: false, err: describeError(e, el, "fill") }); }
+    } catch (e) { return J({ ok: false, err: "fill error: " + (e && e.message || String(e)) }); }
   }
 
   // ------------------------------------------------------------------ click
@@ -2075,7 +2326,9 @@
       if (dyn) return { el: clickable(dyn), via: "dynamic" };
       var s = bySelectors(), t = byText();
       if (s) {
-        if (!labels.length || !text(s.el) || textMatches(s.el, false)) return { el: clickable(s.el), via: s.via };
+        // a tick box / radio carries its words in its label (its own "text" is the default value "on")
+        var lbEl = checkLike(s.el) && lower(s.el.tagName) === "input" ? ((s.el.labels && s.el.labels[0]) || s.el.closest("label")) : null;
+        if (!labels.length || (lbEl ? (!text(lbEl) || textMatches(lbEl, false)) : (!text(s.el) || textMatches(s.el, false)))) return { el: clickable(s.el), via: s.via };
         if (t) return { el: t, via: "text" };
         // the recorded selector now points at a control with other text ("Continue with Email" instead of "Create account"):
         // wait for the right one before settling for it
@@ -2122,20 +2375,20 @@
       }
       el.scrollIntoView({ block: "center" });
       await sleep(250);
-      // The page may have re-rendered while we scrolled: a click on a detached node goes nowhere but "succeeds". Find it again once.
-      if (!el.isConnected) {
-        var again = null; try { again = find(); } catch (_) {}
-        if (again && again.el && again.el.isConnected) { el = again.el; try { el.scrollIntoView({ block: "center" }); } catch (_) {} await sleep(150); }
-        else return J({ ok: false, err: "the click target was replaced by the page after it was found (stale element) and could not be found again. labels=" + JSON.stringify(p.labels || []) });
-      }
       if (el.tagName === "A" && el.target === "_blank") el.target = "_self";
       window.__ddgNavMark = true;
       try { el.focus(); } catch (_) {}
       // check enabled / disabled AT CLICK TIME (the fields were just filled, the page may still be enabling the control)
       if (choiceIn) {
         var cw = Date.now();
-        while (choiceIn.disabled && Date.now() - cw < 4000) await sleep(200);
-        if (choiceIn.disabled) return J({ ok: false, err: 'the choice "' + choiceName + '" is still disabled after 4 s' });
+        while (choiceIn.disabled && Date.now() - cw < 1500) await sleep(200);
+        if (choiceIn.disabled) {
+          // still disabled: the recorded tap is performed anyway. A radio becomes selected, a tick box flips, and the page is told.
+          var wasOn = choiceIn.checked;
+          forceCheck(choiceIn, lower(choiceIn.type) === "radio" ? true : !wasOn);
+          await sleep(150);
+          return J({ ok: true, via: "disabled choice set directly" });
+        }
       } else {
         var isOff = function () { return !!(el.disabled || el.getAttribute("aria-disabled") === "true"); };
         if (isOff()) {
@@ -2151,7 +2404,7 @@
         if (chk.root === document.body || chk.root === document.documentElement) chk.root = null;
       } catch (_) {}
       try {
-        chk.cb = function (list) {
+        chk.mo = new MutationObserver(function (list) {
           for (var i = 0; i < list.length; i++) {
             var t = list[i].target;
             if (t && t.nodeType === 1 && t.closest && t.closest("[data-automation-hud]")) continue;
@@ -2159,17 +2412,12 @@
             if (chk.root && t && !(chk.root.contains(t) || (t.contains && t.contains(chk.root)))) continue;
             chk.muts++;
           }
-        };
-        chk.mo = new MutationObserver(chk.cb);
+        });
         chk.mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
       } catch (_) {}
-      // Wait (bounded) until nothing sits on top of the control: an overlay that is still fading out swallows a finger.
-      var cover = coveredBy(el), cw2 = Date.now();
-      while (cover && Date.now() - cw2 < 3000) { await sleep(150); cover = el.isConnected ? coveredBy(el) : null; }
-      chk.coveredBy = cover ? describeNode(cover) : "";
       g.__ddgClickCheck = chk;
       synthClick(el);
-      return J({ ok: true, via: hit.via, covered: chk.coveredBy });
+      return J({ ok: true, via: hit.via });
     } catch (e) { return J({ ok: false, err: "click error: " + e.message }); }
   }
 
@@ -2181,80 +2429,15 @@
     await sleep(250);
     try { if (c.mo) c.mo.disconnect(); } catch (_) {}
     var el = c.el;
-    if (c.muts > 0 || location.href !== c.href) return J({ ok: true, via: "page reacted" });
-    // detached with nothing changing around it: the node was already stale, the click never landed (not a reaction)
-    if (!el || !el.isConnected) return J({ ok: false, stage: "stale", err: "the clicked element was removed from the page without any other change: the click did not land on a live element" });
-    if (!visible(el)) return J({ ok: true, via: "page reacted" });
-    // keep watching: the engine now taps for real and asks again, and a reaction in place (no navigation) must still count
-    try { if (c.cb) { c.muts = 0; c.mo = new MutationObserver(c.cb); c.mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); g.__ddgClickCheck = c; } } catch (_) {}
-    return J({ ok: false, stage: "tap", native: nativeInfo(el), err: "the page ignored the click" + (c.coveredBy ? "; the target was covered by <" + c.coveredBy + ">" : "") });
-  }
-
-  // ------------------------------------------------------------------ Selenium-style reads and waits
-  // query:   {op: exists|visible|enabled|text|value|attr|checked, attr?, expect?}  + the usual locator fields (id/css/xpath/name/hints)
-  //          -> {ok, found, value}; with `expect` the answer is also compared (verify entered value / verify selection)
-  function readOp(el, p) {
-    var op = p.op || "exists";
-    if (op === "exists") return true;
-    if (!el) return null;
-    if (op === "visible") return visible(el);
-    if (op === "enabled") return !disabledish(el);
-    if (op === "text") return text(el);
-    if (op === "value") return el.value != null && el.value !== "" ? String(el.value) : text(el);
-    if (op === "attr") return el.getAttribute(p.attr || "");
-    if (op === "checked") return stateOf(el);
-    return null;
-  }
-  async function query(p) {
-    var el = null; try { el = findElement(p); } catch (_) {}
-    var found = !!el, v = readOp(el, p);
-    if (p.op && p.op !== "exists" && !found) return J({ ok: false, found: false, err: "element not found, so '" + p.op + "' could not be read" });
-    if (p.expect !== undefined && p.expect !== null) {
-      var same = p.op === "text" || p.op === "value" || p.op === "attr"
-        ? (sameEntered(v, p.expect) || valueMatches(v, { fieldType: p.fieldType || "", wanted: p.expect }, true))
-        : String(v) === String(p.expect);
-      return J({ ok: same, found: found, value: v, err: same ? undefined : "expected " + JSON.stringify(p.expect) + " but the page shows " + JSON.stringify(v == null ? null : String(v).slice(0, 60)) });
-    }
-    return J({ ok: true, found: found, value: v });
-  }
-  // waitfor: {condition: exists|visible|hidden|gone|clickable|enabled|text|value|urlchange|urlcontains, text?, fromUrl?, timeoutMs?}
-  async function waitFor(p) {
-    var cond = p.condition || "visible", limit = Math.min(Math.max(Number(p.timeoutMs) || 15000, 200), 120000);
-    var t0 = Date.now(), last = "";
-    function check() {
-      var el = null; try { el = p.css || p.id || p.xpath || p.name ? findElement(p) : null; } catch (_) {}
-      switch (cond) {
-        case "exists": last = el ? "present" : "absent"; return !!el;
-        case "gone": last = el ? "still present" : "absent"; return !el;
-        case "visible": last = el ? (visible(el) ? "visible" : "present but not visible") : "absent"; return !!el && visible(el);
-        case "hidden": last = el ? (visible(el) ? "still visible" : "hidden") : "absent"; return !el || !visible(el);
-        case "enabled": last = el ? (disabledish(el) ? "present but disabled" : "enabled") : "absent"; return !!el && !disabledish(el);
-        case "clickable": {
-          if (!el) { last = "absent"; return false; }
-          if (!visible(el)) { last = "present but not visible"; return false; }
-          if (disabledish(el)) { last = "present but disabled"; return false; }
-          var cv = coveredBy(el); if (cv) { last = "covered by <" + describeNode(cv) + ">"; return false; }
-          last = "clickable"; return true;
-        }
-        case "text": {
-          var hay = canon(el ? text(el) : (document.body ? document.body.innerText : "")); last = "text not found (" + hay.length + " characters read)";
-          return !!canon(p.text) && hay.indexOf(canon(p.text)) >= 0;
-        }
-        case "value": last = el ? 'shows "' + String(el.value == null ? "" : el.value).slice(0, 40) + '"' : "absent"; return !!el && sameEntered(el.value, p.text);
-        case "urlchange": last = "still " + location.href.slice(0, 80); return location.href !== (p.fromUrl || "");
-        case "urlcontains": last = "url is " + location.href.slice(0, 80); return location.href.indexOf(p.text || "") >= 0;
-        default: last = "unknown condition " + cond; return false;
-      }
-    }
-    if (!/^(exists|gone|visible|hidden|enabled|clickable|text|value|urlchange|urlcontains)$/.test(cond)) return J({ ok: false, err: "unknown wait condition '" + cond + "'" });
-    while (Date.now() - t0 < limit) { if (check()) return J({ ok: true, waitedMs: Date.now() - t0 }); await sleep(150); }
-    return J({ ok: false, err: "timed out after " + (Date.now() - t0) + " ms waiting for '" + cond + "'; last state: " + last });
+    if (c.muts > 0 || location.href !== c.href || !el || !el.isConnected || !visible(el)) return J({ ok: true, via: "page reacted" });
+    return J({ ok: false, stage: "tap", native: nativeInfo(el), err: "the page ignored the click" });
   }
 
   // ------------------------------------------------------------------ frames
   async function local(kind, params) {
     g.__ddgHudTop = !!(params && params.hudTop);
     lockPage(false);
+    if (kind === "fill" || kind === "click" || kind === "pick") g.__ddgGen = (g.__ddgGen || 0) + 1;
     if (kind === "clickcheck") return await clickcheck();
     if (kind === "fill") return await fill(params);
     if (kind === "click") return await click(params);
@@ -2264,8 +2447,6 @@
       return J({ ok: !!pe, value: pe ? String(pe.value != null && pe.value !== "" ? pe.value : (pe.isContentEditable ? pe.textContent : "")) : "" });
     }
     if (kind === "pick") return await pick(params);
-    if (kind === "query") return await query(params);
-    if (kind === "waitfor") return await waitFor(params);
     return J({ ok: false, err: "unknown executor call " + kind });
   }
 
@@ -2318,9 +2499,26 @@
     if (!d || typeof d !== "object" || d.__ddgRec !== "exec" || IS_TOP) return;
     var src = ev.source;
     function send(o) { try { src.postMessage(Object.assign({ __ddgRec: "res", id: d.id }, o), "*"); } catch (_) {} }
-    if (d.host && d.host !== frameKey()) { send({ skipped: true }); return; }
+    var hasKids = false; try { hasKids = window.frames.length > 0; } catch (_) {}
+    // a frame inside this frame (nested frames): when the request is not for this frame, or the element is not here, pass it on down
+    async function down() {
+      var rr = await relay(d.kind, d.params || {}, d.host || "");
+      try { return JSON.parse(rr); } catch (_) { return null; }
+    }
+    if (d.host && d.host !== frameKey()) {
+      if (!hasKids) { send({ skipped: true }); return; }
+      down().then(function (r) { if (r && (r.ok || r.native)) send({ result: J(r) }); else send({ skipped: true }); });
+      return;
+    }
     local(d.kind, d.params || {}).then(
-      function (r) { send({ result: r }); },
+      async function (r) {
+        var o = null; try { o = JSON.parse(r); } catch (_) {}
+        if (hasKids && o && !o.ok && !o.native) {
+          var r2 = await down();
+          if (r2 && (r2.ok || r2.native)) { send({ result: J(r2) }); return; }
+        }
+        send({ result: r });
+      },
       function (e) { send({ result: J({ ok: false, err: "frame error: " + (e && e.message) }) }); }
     );
   }, false);

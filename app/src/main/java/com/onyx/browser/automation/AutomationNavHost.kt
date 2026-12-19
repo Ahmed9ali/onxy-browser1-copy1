@@ -42,7 +42,6 @@ sealed interface AutomationScreen {
     data class GroupDetail(val groupName: String) : AutomationScreen
     
     object MyScripts : AutomationScreen
-    object Sessions : AutomationScreen
     data class ScriptDetail(val scriptId: String) : AutomationScreen
     
     object CreateAutomation : AutomationScreen
@@ -74,7 +73,6 @@ fun AutomationNavHost(
                 is AutomationScreen.GenerateData -> current = AutomationScreen.AddData((current as AutomationScreen.GenerateData).type)
                 
                 AutomationScreen.MyScripts -> current = AutomationScreen.Home
-                AutomationScreen.Sessions -> current = AutomationScreen.Home
                 is AutomationScreen.ScriptDetail -> current = AutomationScreen.MyScripts
                 
                 AutomationScreen.CreateAutomation -> current = AutomationScreen.Home
@@ -95,7 +93,7 @@ fun AutomationNavHost(
                 onAddDataClick = { current = AutomationScreen.AddData(DataGroupType.RECURRING) },
                 onMyScriptsClick = { current = AutomationScreen.MyScripts },
                 onGroupClick = { name -> current = AutomationScreen.GroupDetail(name) },
-                onViewLogsClick = { current = AutomationScreen.Sessions },
+                onViewLogsClick = { current = AutomationScreen.MyData },
             )
 
             AutomationScreen.MyData -> MyDataScreen(
@@ -134,15 +132,9 @@ fun AutomationNavHost(
                 onBack = { current = AutomationScreen.MyData },
             )
 
-            AutomationScreen.Sessions -> AutomationSessionsScreen(
-                onBack = { current = AutomationScreen.Home },
-                onOpenScript = { current = AutomationScreen.ScriptDetail(it) },
-            )
-
             AutomationScreen.MyScripts -> MyScriptsScreen(
                 onBack = { current = AutomationScreen.Home },
-                onScriptClick = { current = AutomationScreen.ScriptDetail(it) },
-                onOpenSessions = { current = AutomationScreen.Sessions },
+                onScriptClick = { current = AutomationScreen.ScriptDetail(it) }
             )
             
             is AutomationScreen.ScriptDetail -> ScriptDetailScreen(

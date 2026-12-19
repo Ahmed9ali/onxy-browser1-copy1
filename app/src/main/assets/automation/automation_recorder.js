@@ -1,5 +1,5 @@
 /*
- * Automation Recorder v31
+ * Automation Recorder v32
  *
  * v31: tap-vs-swipe is decided by the FINGER only (moved > MOVE_PX, lifted far away, or browser took over the pan).
  *      Page / element scrolling never cancels a tap by itself, so auto carousels, marquees, scroll-linked pages and
@@ -27,8 +27,16 @@
  */
 (function () {
   "use strict";
+  // v37: never run inside anti-bot / captcha frames: injected code there makes Cloudflare Turnstile, hCaptcha, reCAPTCHA, Arkose,
+  // DataDome, PerimeterX and eBay's bot check fail ("Verification failed", "Pardon our interruption")
+  try {
+    const h0 = String(location.hostname || "").toLowerCase(), p0 = String(location.pathname || "").toLowerCase();
+    if (/(^|\.)(challenges\.cloudflare\.com|hcaptcha\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|geo\.captcha-delivery\.com|px-cdn\.net|px-cloud\.net|perimeterx\.net|px-client\.net|geetest\.com|recaptcha\.net|turnstile\.com|kasada\.io)$/.test(h0) ||
+        (/(^|\.)google\.[a-z.]+$/.test(h0) && /^\/recaptcha\//.test(p0)) ||
+        /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
+  } catch (_) {}
   const g = globalThis;
-  const VERSION = "v31";
+  const VERSION = "v33";
   const DEBUG = true;
 
   function log() {
@@ -48,6 +56,13 @@
     try { while (w !== w.top && d < 10) { d++; w = w.parent; } } catch (_) {}
     return d;
   }
+  function relayForget(fid) {
+    try {
+      for (let i = 0; i < window.frames.length; i++) {
+        try { window.frames[i].postMessage({ __ddgRec: "forget", fid: fid }, "*"); } catch (_) {}
+      }
+    } catch (_) {}
+  }
   function relayCtl(cmd) {
     try {
       for (let i = 0; i < window.frames.length; i++) {
@@ -56,20 +71,45 @@
     } catch (_) {}
   }
 
+  // Shadow roots made with mode "closed" cannot be reached from outside (el.shadowRoot is null, and a tap inside is reported as a tap on the
+  // host). A document-start script sees them being made: keep each root, so taps inside can be recorded and fields inside can be filled.
+  // (a Proxy keeps attachShadow looking native)
+  try {
+    if (!g.__ddgShadow) {
+      const SH = { map: new WeakMap(), closed: new WeakSet(), roots: [], onRoot: null };
+      g.__ddgShadow = SH;
+      const origAttach = Element.prototype.attachShadow;
+      if (origAttach) {
+        Element.prototype.attachShadow = new Proxy(origAttach, {
+          apply: function (target, thisArg, args) {
+            const root = Reflect.apply(target, thisArg, args);
+            try {
+              SH.map.set(thisArg, root);
+              if (args[0] && args[0].mode === "closed") { SH.closed.add(thisArg); SH.roots.push(root); if (SH.onRoot) SH.onRoot(root); }
+            } catch (_) {}
+            return root;
+          }
+        });
+      }
+    }
+  } catch (_) {}
   // v27: remember which elements the PAGE gave a click handler (addEventListener). Icons wrapped in a plain div with a
   // JS handler have no tag, role or cursor that says "button"; this is the only reliable sign.
   try {
     if (!g.__ddgClicky) g.__ddgClicky = new WeakSet();
     const origAdd = EventTarget.prototype.addEventListener;
-    if (!origAdd.__ddgPatched) {
-      const patched = function (type, fn, opts) {
-        try {
-          if (this && this.nodeType === 1 && /^(click|pointerdown|pointerup|mousedown|mouseup|touchstart|touchend)$/.test(type)) g.__ddgClicky.add(this);
-        } catch (_) {}
-        return origAdd.call(this, type, fn, opts);
-      };
-      patched.__ddgPatched = true;
-      EventTarget.prototype.addEventListener = patched;
+    if (!g.__ddgAddPatched) {
+      g.__ddgAddPatched = true;
+      // a Proxy keeps the native look (name, length, toString "[native code]") that bot checks compare
+      EventTarget.prototype.addEventListener = new Proxy(origAdd, {
+        apply: function (target, thisArg, args) {
+          try {
+            const type = args[0];
+            if (thisArg && thisArg.nodeType === 1 && /^(click|pointerdown|pointerup|mousedown|mouseup|touchstart|touchend)$/.test(type)) g.__ddgClicky.add(thisArg);
+          } catch (_) {}
+          return Reflect.apply(target, thisArg, args);
+        }
+      });
     }
   } catch (_) {}
 
@@ -91,8 +131,98 @@
   };
 
   let lastTarget = null;
-  let lastPickerEl = null, lastPickerAt = 0, lastPickerType = "", lastPickedText = "";
-  let lastChoiceEl = null, lastChoiceAt = 0;   // v31: custom drop-down recorded as a "choice" step
+  // ======== dropdowns: ONE model (automation_dropdown.js) ========
+  // A tap on a candidate control starts ONE session. What appears within 1.5 s decides: a popup of values (it owns every tap inside it),
+  // a navigation (the whole next page is the popup), or nothing (an ordinary click). The session resolves a pick exactly once:
+  // short list -> the step becomes a CHOICE that remembers the value; long list -> the step stays a FIELD typed by the popup's content.
+  const DD = g.__ddgDD;
+  if (!DD) { warn("automation_dropdown.js is not loaded: the recorder cannot start"); return; }
+  const MAX_CHOICE = DD.MAX_CHOICE;
+  let fidCounter = 0;
+  const FID_BASE = "f" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+  const newFid = function () { return FID_BASE + "-" + (++fidCounter); };
+  const DDRECORDED = [];   // v38: the control hosts of the dropdown-like controls recorded in THIS document, in order
+  const DDHOSTS = new WeakMap();   // control host -> {fid, ...}: once a popup proved it is a dropdown, opening it again never adds a step
+  const FIELDREC = new WeakMap();   // field element -> fid of the step it became
+  const FORGOTTEN = new Set();     // fids of steps the person deleted in the HUD: their field / dropdown can be recorded again
+  const OTPFID = new WeakMap();    // code-box group -> fid (every box of one code is ONE step)
+  let SESSION = null;              // the one open dropdown session
+  let RECENT = null;               // the last control whose tap opened no list we could see
+  const GENERIC_TYPE = /^(|text|unknown|clickonly|choice)$/;
+  function sendUpdate(meta, op, extra) {
+    const upd = Object.assign({ kind: "Update", op: op, fid: meta.fid, cssSelector: meta.css, xpath: meta.xpath, frameHost: meta.frameHost, frameDepth: meta.frameDepth,
+      displayLabel: meta.displayLabel, label: meta.displayLabel, ariaLabel: meta.ariaLabel, placeholder: meta.placeholder, seq: ++S.seq }, extra);
+    S.pending.set(upd.seq, { el: meta.el, label: op + " " + (extra.chosen || extra.fieldType || "") });
+    sendToBridge(upd, meta.el);
+  }
+  function sendSession(op, meta, extra) {
+    sendToBridge(Object.assign({ kind: "Session", op: op, fid: meta.fid, type: meta.type, url: String(location.href).slice(0, 300), css: meta.css, seq: ++S.seq }, extra || {}), meta.el);
+  }
+  // the popup's content says what the control is (dial codes -> country code, countries, currency codes); only a control that is still generic is retyped
+  function typeFromContent(info, meta) {
+    if (!GENERIC_TYPE.test(String(meta.type || ""))) return;
+    // a control that itself shows "+86" is a dial-code picker whatever its list is made of (names in Chinese, flags only, ...)
+    // ... and so is any list opened by the control attached to the phone box: it chooses the calling code
+    let beside = false;
+    let openerOk = true;
+    try { const ot = String(meta.openerText || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim(); openerOk = !ot || ot.length <= 6 || dialOnly(ot); if (meta.el && meta.el.matches && meta.el.matches("button[type=submit],input[type=submit]")) openerOk = false; } catch (_) {}
+    try { beside = !!(openerOk && meta.el && (!info.type || info.type === "country") && !isTextField(meta.el) && besidePhoneBox(DD.controlOf(meta.el) || meta.el) && !/\b(country|region)\b/i.test(String(meta.displayLabel || meta.ariaLabel || ""))); } catch (_) {}
+    const type = ((meta.openerText && dialOnly(meta.openerText)) || beside) ? "countryCode" : info.type;
+    if (!type || type === meta.type) return;
+    log("popup content says " + type + " (the control was " + (meta.type || "generic") + ")");
+    meta.type = type;
+    sendUpdate(meta, "retype", { fieldType: type });
+  }
+  // v38: a list that opens as a PAGE of its own is a new document: the recorder there knows nothing of the tap that opened it. The tab
+  // remembers that a picker was tapped (sessionStorage: same tab, same site), so the rows of that page are values, not links to follow.
+  function pickerTappedRecently() {
+    try { const o = JSON.parse(sessionStorage.getItem("__ddgPick") || "null"); return !!o && Date.now() - o.t < 120000 && o.o === location.origin; } catch (_) { return false; }
+  }
+  function startSession(el, meta, opts) {
+    try { sessionStorage.setItem("__ddgPick", JSON.stringify({ t: Date.now(), o: location.origin })); } catch (_) {}
+    if (SESSION) SESSION.end("another control tapped");
+    opts = opts || {};
+    const host = DD.controlOf(el);
+    meta.el = el;
+    if (meta.openerText == null) meta.openerText = DD.valueOf(host);
+    log("session start: host=<" + String(host.tagName || "").toLowerCase() + " class=" + String(host.className && host.className.baseVal != null ? host.className.baseVal : host.className || "").slice(0, 40) + "> type=" + (meta.type || "-") + " native=" + (host.tagName === "SELECT"));
+    const sess = new DD.Session({
+      host: host, type: meta.type, native: host.tagName === "SELECT", log: log, page: !!opts.page, openerUrl: opts.openerUrl, info: opts.info,
+      onOpen: function (info) { DDHOSTS.set(host, meta); clearToast(); typeFromContent(info, meta); },
+      onResolve: function (r) { meta.chosen = r.value; sendUpdate(meta, "choice", { makeChoice: true, chosen: r.value }); },
+      onEnd: function (reason, opened) {
+        if (SESSION === sess) SESSION = null;
+        // a tap that opened nothing we could see: keep the control, a row of a list near it may still be tapped
+        RECENT = opened ? null : { meta: meta, el: el, host: host, t: Date.now(), href: location.href };
+        // a picker that opened nothing YET may still navigate to its list page (a slow network: the page arrives after our 1.5 s are over):
+        // the app keeps the session for the next page (it forgets it itself after 45 s or back on the opener page)
+        const slowNav = !opened && /^no popup opened/.test(String(reason)) && /^(countryCode|country|state|city|currency)$/.test(String(meta.type || ""));
+        if (slowNav) return;
+        if (IS_TOP && !opts.page) sendSession("end", meta); else if (opts.page) sendSession("end", meta);
+      },
+    });
+    SESSION = sess;
+    if (IS_TOP && !opts.page && !opts.info) sendSession("open", meta);
+  }
+  // the list is a page of its own (nerdwallet): the app remembers the control that was tapped, this fresh page continues the session
+  function resumePageSession() {
+    try {
+      const b = g.AutomationBridge;
+      const raw = IS_TOP && b && b.pendingSession ? b.pendingSession(location.href) : "";
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (!p || !p.fid) return;
+      // only a PICKER (a country / code / state / currency control) can have a list page of its own: the "Next" button that was tapped on the
+      // previous page, or any other plain control, never hands its page over as a list
+      if (!/^(countryCode|country|state|city|currency|choice)$/.test(String(p.type || ""))) { log("session not resumed: the control tapped on the previous page was not a picker (" + (p.type || "generic") + ")"); return; }
+      log("session resumed on the list page: fid=" + p.fid + " type=" + p.type + " opener=" + String(p.url).slice(0, 80));
+      const meta = { fid: p.fid, type: p.type || "", css: p.css || "", xpath: "", frameHost: "", frameDepth: 0, displayLabel: "", ariaLabel: "", placeholder: "", el: document.body };
+      const host = document.createElement("span");   // the opener lives on the previous document: a stand-in that is never visible
+      host.style.display = "none";
+      startSession(host, meta, { page: true, openerUrl: p.url });
+    } catch (e) { warn("resume failed: " + (e && e.message)); }
+  }
+  let lastTextCap = null;   // v35: the last text box recorded (a year list's search box)
   let lastWheelCol = null, lastWheelAt = 0;
   const wheelSeen = new WeakMap();   // column -> time it was recorded
   let lastTime = 0;
@@ -138,10 +268,9 @@
   const proto = HTMLElement.prototype;
   const currentFocus = proto.focus;
   const originalFocus = (currentFocus && currentFocus.__ddgOrig) ? currentFocus.__ddgOrig : currentFocus;
-  function wrappedFocus() {
-    if (S.active && !S.isPaused) return;
-    return originalFocus.apply(this, arguments);
-  }
+  // The keyboard is kept away with inputmode=none (suppressKeyboard). Programmatic focus() is NEVER swallowed: pages open their own
+  // lists from it (react-select, combobox widgets), and a list that can not open can not be recorded.
+  function wrappedFocus() { return originalFocus.apply(this, arguments); }
   wrappedFocus.__ddgOrig = originalFocus;
 
   // ---- helpers ----
@@ -169,13 +298,30 @@
     return true;
   }
 
+  // The tree an element lives in: the document, or the open shadow root that holds it. A selector is unique only inside its own tree;
+  // counting in the document made a field inside a shadow root look like the (different) light-DOM field with the same name.
+  let CSS_ROOT = document;
+  function rootOf(el) { try { const r = el.getRootNode && el.getRootNode(); return r && r.nodeType === 11 && r.host ? r : document; } catch (_) { return document; } }
   function countMatches(sel) {
-    try { return document.querySelectorAll(sel).length; } catch (_) { return 0; }
+    try { return CSS_ROOT.querySelectorAll(sel).length; } catch (_) { return 0; }
   }
 
   // ---- selectors ----
+  // Inside shadow DOM the selector is the chain of hosts and the inner selector, joined with " >>> " (the executor walks it the same way).
   function getCssSelector(el) {
     if (!el || el.nodeType !== 1) return "";
+    const parts = [];
+    let cur = el, guard = 0;
+    while (cur && guard++ < 6) {
+      const root = rootOf(cur);
+      CSS_ROOT = root;
+      parts.unshift(cssWithin(cur));
+      cur = root === document ? null : root.host;
+    }
+    CSS_ROOT = document;
+    return parts.join(" >>> ");
+  }
+  function cssWithin(el) {
     const tag = el.nodeName.toLowerCase();
 
     if (stableId(el.id)) {
@@ -227,6 +373,7 @@
 
   function getXPath(el) {
     if (!el || el.nodeType !== 1) return "";
+    if (rootOf(el) !== document) return "";   // an XPath cannot enter a shadow root
     if (stableId(el.id) && el.id.indexOf('"') === -1) return '//*[@id="' + el.id + '"]';
 
     const tag = el.tagName.toLowerCase();
@@ -256,6 +403,9 @@
     if (!el) return "";
     let label = "";
     const type = (el.type || "").toLowerCase();
+    // a tick box is named by its own words ("Manual Tester", "UFT"), not by the group it sits in
+    if ((el.tagName === "INPUT" && type === "checkbox") ||
+        (/^(checkbox|switch)$/i.test((el.getAttribute && el.getAttribute("role")) || "") && !(el.innerText || el.textContent || "").trim())) { const own = ownLabelText(el); if (own) return own; }
     if (el.tagName === "SELECT") {
       // v24: never use the option list as a label (it is every option's text).
       let l = el.labels && el.labels.length ? (el.labels[0].innerText || el.labels[0].textContent) : "";
@@ -278,6 +428,95 @@
       }
     }
     return (label || "").replace(/\s+/g, " ").trim().slice(0, 100);
+  }
+
+
+  // ---- radio groups: ONE decision, a CHOICE that remembers the option; a tick box is named by ITS OWN words ----
+  const RADIOGRP = new WeakMap();   // group container -> {fid, meta}: the second tap in a group updates the choice, it never adds a step
+  function cleanText(t) { return String(t || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim(); }
+  // the words that belong to a tick box / radio: its <label>, aria-label, the text that follows it, or the text of a wrapper that holds only it
+  function ownLabelText(el) {
+    try {
+      if (!el || el.nodeType !== 1) return "";
+      const lab = (el.labels && el.labels[0]) || (el.closest && el.closest("label"));
+      if (lab) { const t = cleanText(lab.innerText || lab.textContent); if (t) return t.slice(0, 80); }
+      const al = cleanText(el.getAttribute && el.getAttribute("aria-label")); if (al) return al.slice(0, 80);
+      const lb = el.getAttribute && el.getAttribute("aria-labelledby");
+      if (lb) { const t = cleanText(lb.split(/\s+/).map(function (id) { const n = document.getElementById(id); return n ? n.textContent : ""; }).join(" ")); if (t) return t.slice(0, 80); }
+      // text that comes right after the box (up to the next control / line break): <input type=checkbox> Manual Tester
+      let out = "", n = el.nextSibling;
+      for (let i = 0; n && i < 6; i++, n = n.nextSibling) {
+        if (n.nodeType === 3) out += n.textContent;
+        else if (n.nodeType === 1) {
+          if (/^(INPUT|BR|SELECT|TEXTAREA|BUTTON|P|DIV|TABLE|UL|OL|LI|FIELDSET)$/.test(n.tagName)) break;
+          out += " " + (n.textContent || "");
+        }
+        if (cleanText(out).length > 80) break;
+      }
+      out = cleanText(out);
+      if (out) return out.slice(0, 80);
+      // a wrapper that holds only this one box: custom tick boxes (a div / span drawing the box)
+      let w = el.parentElement;
+      for (let d = 0; w && d < 3 && w !== document.body; d++, w = w.parentElement) {
+        if (w.querySelectorAll("input:not([type=hidden]),select,textarea,[role=checkbox],[role=radio],[role=switch]").length !== 1) break;
+        const t = cleanText(w.innerText || w.textContent);
+        if (t && t.length <= 120) return t.slice(0, 80);
+      }
+    } catch (_) {}
+    return "";
+  }
+  // every radio of the group the tapped one belongs to (same name, else the nearest container that holds several radios)
+  function radioGroupOf(el) {
+    try {
+      const isR = function (n) { return n && n.nodeType === 1 && ((n.tagName === "INPUT" && (n.type || "").toLowerCase() === "radio") || (n.getAttribute && n.getAttribute("role") === "radio")); };
+      if (!isR(el)) return null;
+      const root = (el.getRootNode && el.getRootNode()) || document;
+      let members = [];
+      const nm = el.tagName === "INPUT" ? el.getAttribute("name") : "";
+      if (nm) members = Array.prototype.filter.call((el.form || root).querySelectorAll("input[type=radio]"), function (r) { return r.getAttribute("name") === nm; });
+      if (members.length < 2) {
+        const rg = el.closest && el.closest("[role=radiogroup],fieldset");
+        if (rg) members = Array.prototype.filter.call(rg.querySelectorAll("input[type=radio],[role=radio]"), isR);
+      }
+      if (members.length < 2) {
+        for (let q = el.parentElement, d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) {
+          const m = Array.prototype.filter.call(q.querySelectorAll("input[type=radio],[role=radio]"), isR);
+          if (m.length >= 2) { members = m; break; }
+        }
+      }
+      if (members.length < 2 || members.indexOf(el) < 0) return null;
+      let container = el.parentElement;
+      while (container && container !== document.body && !members.every(function (m) { return container.contains(m); })) container = container.parentElement;
+      return { members: members, container: container || el.parentElement };
+    } catch (_) { return null; }
+  }
+  function radioGroupLabel(grp, el) {
+    try {
+      const c = grp.container;
+      const lg = c && c.closest && c.closest("fieldset");
+      if (lg) { const l = lg.querySelector("legend"); if (l) { const t = cleanText(l.textContent); if (t) return t.replace(/[\s*:]+$/, "").slice(0, 40); } }
+      const rg = c && c.closest && c.closest("[role=radiogroup]");
+      if (rg) {
+        const al = cleanText(rg.getAttribute("aria-label")); if (al) return al.slice(0, 40);
+        const lb = rg.getAttribute("aria-labelledby");
+        if (lb) { const t = cleanText(lb.split(/\s+/).map(function (id) { const n = document.getElementById(id); return n ? n.textContent : ""; }).join(" ")); if (t) return t.replace(/[\s*:]+$/, "").slice(0, 40); }
+      }
+      // the words around the options that are not an option: "Gender:", "Years of Experience:"
+      let txt = cleanText(c ? (c.innerText || c.textContent) : "");
+      grp.members.map(function (m) { return ownLabelText(m) || cleanText(m.value); }).filter(Boolean).sort(function (a, b) { return b.length - a.length; }).forEach(function (o) {
+        txt = txt.replace(new RegExp("(^|\\s)" + o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=\\s|$)", "g"), " ");
+      });
+      txt = cleanText(txt).replace(/[\s*:]+$/, "");
+      if (txt && txt.length <= 40) return txt;
+      // a caption in the element just before the group (a table cell, a <label> that is not tied to any option)
+      for (let q = c, d = 0; q && d < 3 && q !== document.body; d++, q = q.parentElement) {
+        let pv = q.previousElementSibling;
+        if (pv && !pv.querySelector("input,select,textarea")) { const t = cleanText(pv.innerText || pv.textContent).replace(/[\s*:]+$/, ""); if (t && t.length <= 40) return t; }
+      }
+      const nm = el.getAttribute && (el.getAttribute("name") || "");
+      if (nm) { const w = nm.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-\[\].0-9]+/g, " ").trim(); if (w) return w.charAt(0).toUpperCase() + w.slice(1); }
+    } catch (_) {}
+    return "Option";
   }
 
   // A label that is only the element's own id / name ("subjectsInput", "react-select-3-input") reads badly: use the caption
@@ -405,7 +644,9 @@
   function selectIsDial(el) {
     try {
       const o = el.options; if (!o || o.length < 4) return false;
-      let n = 0; for (let i = 0; i < o.length; i++) if (/\+\s?\d{1,4}\b/.test(o[i].text || o[i].label || "") || /^\+?\d{1,4}$/.test(o[i].value || "")) n++;
+      let n = 0; for (let i = 0; i < o.length; i++) if (/\+\s?\d{1,4}\b/.test(o[i].text || o[i].label || "") ||
+        // a plain number is a dial code only when the option also names a country ("Egypt" = 20); "10 / 20 / 50" per page is not
+        (/^\+?\d{1,4}$/.test(o[i].value || "") && /\p{L}{3,}/u.test(o[i].text || o[i].label || ""))) n++;
       return n >= Math.max(3, o.length * 0.5);
     } catch (_) { return false; }
   }
@@ -419,57 +660,34 @@
     return false;
   }
   function selectIsDialSafe(el) { try { return el.tagName === "SELECT" && selectIsDial(el); } catch (_) { return false; } }
-  // v33: rows of a list that just opened next to / under [opener]: "country" (names), "countryCode" (+NN) or "" (anything else)
-  function sniffListType(opener) {
-    const rect = opener.getBoundingClientRect();
-    const texts = [];
-    const nodes = document.querySelectorAll("[role=option],[role=menuitem],li,[class*='option' i],[class*='item' i],[class*='country' i]");
-    for (let i = 0; i < nodes.length && i < 1500 && texts.length < 60; i++) {
-      const n = nodes[i];
-      if (opener.contains(n) || n.querySelector("li,[role=option]")) continue;
-      const r = n.getBoundingClientRect();
-      if (r.width < 40 || r.height < 14 || r.bottom < 0 || r.top > window.innerHeight) continue;
-      if (r.top < rect.top - 4 && !insidePopup(n)) continue;
-      const t = (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim();
-      if (t && t.length <= 60) texts.push(t);
-    }
-    if (texts.length < 4) return "";
-    let dial = 0, names = 0;
-    for (const t of texts) {
-      if (/\+\s?\d{1,4}\b/.test(t)) dial++;
-      const low = t.replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\([^)]*\)/g, " ").replace(/\+\s*\d+/g, " ").replace(/[^\p{L}\s.'-]/gu, " ").replace(/\s+/g, " ").trim().toLowerCase();
-      if (COUNTRY_NAMES.has(low)) names++;
-    }
-    if (dial >= Math.max(4, texts.length * 0.5)) return "countryCode";
-    if (names >= Math.max(4, texts.length * 0.4)) return "country";
-    return "";
-  }
-  // v34: is [el] a row of the list that [opener] opened? (inside an option / menu item / list box that is on screen, or inside
-  // the rectangle those rows cover). A button elsewhere on the page ("Continue", "Start now") is never part of the list.
-  function inOpenList(opener, el) {
-    try {
-      if (!opener || !el || opener.contains(el)) return false;
-      for (let q = el, d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) {
-        const role = (q.getAttribute("role") || "").toLowerCase();
-        if (/^(option|menuitem|menuitemradio|listbox|menu|treeitem)$/.test(role) || q.tagName === "LI") return true;
-        if (typeof q.className === "string" && /(^|[\s_-])(option|dropdown-item|menu-item|list-item|country-item|select__option|result-item)([\s_-]|$)/i.test(q.className)) return true;
+  // The control sits in the SAME compact row as the phone box (flag + number). A phone box somewhere in the same big form does not make
+  // every dropdown of that form a country-code picker.
+  function besidePhoneBox(el) {
+    const PH_RX = /phone|mobile|tel\b|手机|手機|电话|電話|号码|號碼|휴대폰|전화/i;
+    let q = el.parentElement;
+    for (let d = 0; q && d < 3 && q !== document.body; d++, q = q.parentElement) {
+      const r = q.getBoundingClientRect();
+      if (r.height > 100) return false;
+      const ins = q.querySelectorAll("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='password'])");
+      for (let k = 0; k < ins.length && k < 4; k++) {
+        const ii = ins[k];
+        if (ii.type === "tel" || PH_RX.test((ii.getAttribute("placeholder") || "") + " " + (ii.getAttribute("aria-label") || "") + " " + (ii.getAttribute("name") || "") + " " + (ii.id || ""))) return true;
       }
-      const ar = el.getBoundingClientRect();
-      const cx = ar.left + ar.width / 2, cy = ar.top + ar.height / 2;
-      const rows = document.querySelectorAll("[role=option],[role=menuitem],li");
-      let l = 1e9, t = 1e9, r = -1, b = -1, n = 0;
-      for (let i = 0; i < rows.length && i < 800; i++) {
-        const x = rows[i]; if (opener.contains(x)) continue;
-        const rr = x.getBoundingClientRect(); if (rr.width < 30 || rr.height < 12 || rr.bottom < 0 || rr.top > window.innerHeight) continue;
-        l = Math.min(l, rr.left); t = Math.min(t, rr.top); r = Math.max(r, rr.right); b = Math.max(b, rr.bottom); n++;
-      }
-      return n >= 3 && cx >= l - 4 && cx <= r + 4 && cy >= t - 4 && cy <= b + 4;
-    } catch (_) { return false; }
+    }
+    return false;
   }
   function nearPhoneInput(el) {
     let cur = el.parentElement;
     const dialText = dialOnly((el.innerText || el.textContent || "").trim());
-    for (let d = 0; cur && d < 4; d++, cur = cur.parentElement) {
+    const PH_RX = /phone|mobile|tel\b|手机|手機|电话|電話|号码|號碼|휴대폰|전화/i;
+    for (let d = 0; cur && d < (dialText || /\+\s?\d{1,4}\s*\)?\s*$/.test(String(el.textContent || "").trim()) ? 6 : 4); d++, cur = cur.parentElement) {
+      try {
+        const ins = cur.querySelectorAll("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='password'])");
+        for (let k = 0; k < ins.length && k < 6; k++) {
+          const ii = ins[k];
+          if (PH_RX.test((ii.getAttribute("placeholder") || "") + " " + (ii.getAttribute("aria-label") || "") + " " + (ii.getAttribute("name") || "") + " " + (ii.id || ""))) return true;
+        }
+      } catch (_) {}
       // a trigger that shows just "+91" is a code picker whenever ANY ordinary box sits beside it (Binance: the box has no phone attributes)
       if (dialText && cur.querySelector("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='password'])")) return true;
       if (cur.querySelector("input[type='tel'],input[autocomplete^='tel'],input[name*='phone' i],input[name*='mobile' i],input[placeholder*='phone' i],input[placeholder*='mobile' i]")) return true;
@@ -499,6 +717,16 @@
     if (dpart === "month") return "dobMonth";
     if (dpart === "day") return "dobDay";
     if (dpart === "year") return "dobYear";
+    {
+      // what the PERSON reads (label / placeholder) beats the page's internal name="fullname" attribute
+      let labN = ""; try { labN = getLabel(el) || ""; } catch (_) {}
+      const readN = (labN + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "")).toLowerCase();
+      if ((tag === "input" || tag === "textarea") && /\b(nick\s*name|alias|display\s*name|screen\s*name)\b/.test(readN) && !/\b(e-?mail|password)\b/.test(readN)) return "nickname";
+      // a date typed into a box: "dd/mm/yyyy", "Start date", "End date", "Check-in"
+      const ph0 = String(el.getAttribute("placeholder") || "").trim();
+      if ((tag === "input") && (/^(dd|mm|yyyy|yy|d|m)\s*[\/\-.]\s*(dd|mm|yyyy|yy|d|m)(\s*[\/\-.]\s*(dd|mm|yyyy|yy))?$/i.test(ph0) ||
+          /\b((start|end|from|to|check[\s-]?in|check[\s-]?out|arrival|departure|issue|expiry|expiration)\s*date|date\s*(from|to)|dates?)\b/.test(readN)) && !/\b(birth|dob)\b/.test(readN) && type !== "password") return "dob";
+    }
     const hasPhoneSibling = !!(el.parentElement && el.parentElement.querySelector("input[type='tel'],input[autocomplete^='tel'],input[name*='phone' i]"));
     const isTextInput = tag === "input" || tag === "textarea";
     // a (read-only) box that only holds a dial code: "+91"
@@ -513,6 +741,11 @@
     if (tag === "select" && selectIsDial(el)) return "countryCode";
     if (!isTextInput && tag !== "select" && ownText.length <= 40 && /\(?\+\s?\d{1,4}\)?\s*$/.test(ownText) && nearPhoneInput(el)) return "countryCode";
     if (!isTextInput && ownText.length <= 6 && looksLikeDialPicker(el)) return "countryCode";
+    // v36: the whole picker is one element and its text is the +NN list itself ("Afghanistan +93 Albania +355 ...", Badoo)
+    if (!isTextInput && tag !== "select" && !(el.querySelector && el.querySelector("input:not([type='hidden']),textarea"))) {
+      const full = String(el.textContent || "");
+      if (full.length < 6000 && (full.match(/\+\s?\d{1,4}(?!\d)/g) || []).length >= 4 && nearPhoneInput(el)) return "countryCode";
+    }
 
     // "Confirm email" / "Re-enter e-mail" / "Retype email address" repeats the e-mail box above it (checked before autocomplete="email")
     {
@@ -556,22 +789,6 @@
       return "password";
     }
     if (type === "date") return "dob";
-    // A verification-code box. "Email verification code" mentions e-mail but is NOT the e-mail box: without this rule it was
-    // recorded as e-mail (and, right after the real e-mail box, as "confirm e-mail").
-    if (isTextInput && type !== "password") {
-      let otpLab = ""; try { otpLab = (getLabel(el) || ""); } catch (_) {}
-      otpLab = (otpLab + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.id || "")).toLowerCase();
-      otpLab += " " + splitWords(otpLab);
-      if (ac === "one-time-code" ||
-          /\b(otp|2fa|passcode|one[-\s]?time\s*(code|pass(word|code)|pin)|(verification|verify|security|confirmation|auth(entication)?|sms|login|e-?mail)\s*(code|pin))\b/.test(otpLab)) return "otp";
-    }
-    // A text box whose label is not in English (Kannada, Hindi, Chinese, Russian, Arabic, Spanish...): matched by name fragments.
-    if (isTextInput && type !== "password") {
-      let lt = ""; try { lt = (getLabel(el) || ""); } catch (_) {}
-      lt += " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.id || "");
-      const lz = localizedType(lt);
-      if (lz) return lz;
-    }
     // v33: an e-mail box is an e-mail box, whatever its class / name / id say ("name" in "email-name" made it a full name)
     if (isTextInput && (type === "email" || ac === "email" || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("placeholder") || "") || /^\s*e-?mail(\s+address)?\s*\*?\s*$/i.test(el.getAttribute("aria-label") || ""))) return "email";
     {
@@ -583,6 +800,8 @@
     }
     if (isTextInput && /\be-?mail\s*(?:\/|\||or|and)\s*(?:mobile|phone|tel)|(?:mobile|phone|tel)\s*(?:\/|\||or)\s*e-?mail/i.test(own + " " + context)) return "emailMobile";
     if (/\b(user\s*name|username|user\s*id|userid|login\s*name|screen\s*name)\b/.test(own) && !/\b(e-?mail|password|phone)\b/.test(own)) return "username";
+    // v38: "Area Code" / 区号 beside a phone box is the dial-code picker (the NOT_CC words above are already removed)
+    if ((/\barea\s*code\b|区号|區號|국가번호|국가\s*코드/i.test(own + " " + context)) && (tag !== "input" || el.readOnly || !el.value || /^\+?\d{0,4}$/.test(String(el.value || "").trim())) && nearPhoneInput(el)) return "countryCode";
     if (freshContext === "countryCode" ||
         /\b(country\s*(calling\s*)?code|calling\s*code|dial(?:ling)?\s*code|phone\s*code|international\s*prefix)\b/.test(c) ||
         /\b(iti__selected-flag|countrycode|country-code|dialcode|dial-code)\b/.test(own)) return "countryCode";
@@ -614,14 +833,16 @@
       if (/\b(terms?|conditions?|agree|agreement|accept|privacy|polic(?:y|ies)|consent|i have read|i understand|i confirm|newsletters?|subscribe|subscription|marketing|promotions?|communications?|offers|updates|remember me|keep me|not a robot|i am human|human)\b/.test(c)) return "termscheckbox";
       return "checkbox";
     }
-    if (/\b(e-?mail)\b/.test(c)) return "email";
-    if (/\b(phone|mobile|tel|contact\s*number)\b/.test(c)) return "phone";
-    if (/\b(password|pass)\b/.test(c)) return "password";
+    if (/\b(e-?mail)\b|邮箱|邮件|電郵|電子郵件|이메일/.test(c)) return "email";
+    if (/\b(phone|mobile|tel|contact\s*number)\b|手机|手機|电话|電話|号码|號碼|휴대폰|전화/.test(c)) return "phone";
+    if (/\b(password|pass)\b|密码|密碼|비밀번호/.test(c)) return "password";
     if (type === "url" || /\b(web\s*site|website|homepage|home\s*page|site\s*url|url|web\s*address)\b/.test(c)) return "website";
     if (/\b(company|organi[sz]ation|business|employer|firm)\b/.test(c)) return "company";
     if (/\b(first|given)\s*name\b|\bfname\b/.test(c)) return "firstName";
     if (/\b(last|family|sur)\s*name\b|\blname\b/.test(c)) return "lastName";
     if (/\b(full\s*name|your\s*name|name)\b/.test(own)) return "fullName";
+    // a box for a street address is an Address box, even when it is a big text area (it used to fall to "message")
+    if (/\b(street|address|addr)\b|地址|주소/.test(own) && !/\b(e-?mail|ip|web|url)\b/.test(own)) return "address";
     if (/\b(city)\b/.test(c)) return "city";
     if (/\b(state|province|region)\b/.test(c)) return "state";
     if (/\b(zip|postal)\b/.test(c)) return "zip";
@@ -631,7 +852,7 @@
   }
 
   // ---- v27: pickers whose trigger shows only the current value ("India", "INR") ----
-  const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argentina,armenia,australia,austria,azerbaijan,bahamas,bahrain,bangladesh,barbados,belarus,belgium,belize,benin,bhutan,bolivia,bosnia and herzegovina,botswana,brazil,brunei,bulgaria,burkina faso,burundi,cambodia,cameroon,canada,cape verde,chad,chile,china,colombia,comoros,congo,costa rica,croatia,cuba,cyprus,czech republic,czechia,denmark,djibouti,dominican republic,ecuador,egypt,el salvador,estonia,eswatini,ethiopia,fiji,finland,france,gabon,gambia,georgia,germany,ghana,greece,guatemala,guinea,guyana,haiti,honduras,hong kong,hungary,iceland,india,indonesia,iran,iraq,ireland,israel,italy,ivory coast,jamaica,japan,jordan,kazakhstan,kenya,kosovo,kuwait,kyrgyzstan,laos,latvia,lebanon,lesotho,liberia,libya,liechtenstein,lithuania,luxembourg,macau,madagascar,malawi,malaysia,maldives,mali,malta,mauritania,mauritius,mexico,moldova,monaco,mongolia,montenegro,morocco,mozambique,myanmar,namibia,nepal,netherlands,new zealand,nicaragua,niger,nigeria,north macedonia,norway,oman,pakistan,palestine,panama,papua new guinea,paraguay,peru,philippines,poland,portugal,puerto rico,qatar,romania,russia,rwanda,saudi arabia,senegal,serbia,seychelles,sierra leone,singapore,slovakia,slovenia,somalia,south africa,south korea,korea,south sudan,spain,sri lanka,sudan,suriname,sweden,switzerland,syria,taiwan,tajikistan,tanzania,thailand,togo,trinidad and tobago,tunisia,turkey,turkiye,turkmenistan,uganda,ukraine,united arab emirates,uae,united kingdom,uk,united states,usa,us,uruguay,uzbekistan,venezuela,vietnam,viet nam,yemen,zambia,zimbabwe".split(","));
+  const COUNTRY_NAMES = DD.COUNTRY_NAMES;
   const CURRENCY_CODES = new Set("AED,AFN,ALL,AMD,ARS,AUD,AZN,BAM,BDT,BGN,BHD,BRL,BWP,BYN,CAD,CHF,CLP,CNY,COP,CRC,CZK,DKK,DZD,EGP,ETB,EUR,GBP,GEL,GHS,HKD,HRK,HUF,IDR,ILS,INR,IQD,IRR,ISK,JMD,JOD,JPY,KES,KGS,KHR,KRW,KWD,KZT,LAK,LBP,LKR,MAD,MDL,MKD,MMK,MNT,MUR,MXN,MYR,NGN,NOK,NPR,NZD,OMR,PEN,PHP,PKR,PLN,PYG,QAR,RON,RSD,RUB,SAR,SEK,SGD,THB,TND,TRY,TWD,TZS,UAH,UGX,USD,UYU,UZS,VES,VND,XAF,XOF,ZAR,ZMW,BTC,ETH,USDT".split(","));
   function knownPickerType(el) {
     try {
@@ -648,35 +869,6 @@
       if (toks.length === 1 && /^[A-Za-z]{3}$/.test(toks[0]) && CURRENCY_CODES.has(toks[0].toUpperCase()) && toks[0] === toks[0].toUpperCase()) return "currency";
     } catch (_) {}
     return "";
-  }
-  function isCloseLike(el) {
-    try {
-      const txt = (el.innerText || el.textContent || "").replace(/\s+/g, "").trim();
-      if (/^(\u00d7|\u2715|\u2716|\u2573|x|X|close|cancel|done)$/i.test(txt)) return true;
-      const attrs = [el.getAttribute("aria-label"), el.getAttribute("title"), el.id, typeof el.className === "string" ? el.className : "", el.getAttribute("data-testid")].filter(Boolean).join(" ");
-      if (/(^|[\s_-])(close|dismiss|cancel|clear)([\s_-]|$)/i.test(attrs)) return true;
-      // icon-only control in the top-right corner of its popup
-      if (!txt && el.querySelector && el.querySelector("svg,img,i")) {
-        const pop = el.closest("[role='dialog'],[aria-modal='true'],[class*='modal' i],[class*='popup' i],[class*='sheet' i],[class*='drawer' i],[class*='picker' i]");
-        if (pop) {
-          const a = el.getBoundingClientRect(), b = pop.getBoundingClientRect();
-          return a.top - b.top < b.height * 0.25 && b.right - a.right < b.width * 0.25;
-        }
-      }
-    } catch (_) {}
-    return false;
-  }
-  function insidePopup(el) {
-    try {
-      if (el.closest("[role='dialog'],[role='listbox'],[role='menu'],[aria-modal='true'],[class*='modal' i],[class*='popup' i],[class*='dropdown' i],[class*='sheet' i],[class*='drawer' i],[class*='picker' i],[class*='overlay' i]")) return true;
-      // a floating layer (fixed / absolute) a few levels up
-      let n = el.parentElement;
-      for (let d = 0; n && d < 6; d++, n = n.parentElement) {
-        const pos = getComputedStyle(n).position;
-        if (pos === "fixed" || pos === "absolute") return true;
-      }
-    } catch (_) {}
-    return false;
   }
   // something clickable among the ancestors that has a JS click handler but no tag/role/cursor that says so
   function hasClickHandler(el) {
@@ -697,37 +889,64 @@
     return false;
   }
 
-  // ---------------------------------------------------------------- field names in other languages
-  // The English rules above work with \b word boundaries, which do not exist in most non-Latin scripts, and with English words only.
-  // These tables match a fragment inside the label / placeholder / aria-label / name / id of a TEXT box. Order matters: more specific
-  // types first (first name before name, e-mail before phone...). Not exhaustive: a box in a language that is not listed is still
-  // recorded, and its type can be set by hand with "Assign".
-  const L10N_TYPES = [
-    ["otp", ["ಪರಿಶೀಲನೆ ಕೋಡ್", "ದೃಢೀಕರಣ ಕೋಡ್", "ಒಟಿಪಿ", "सत्यापन कोड", "ओटीपी", "सत्यापन कोड", "சரிபார்ப்பு குறியீடு", "ஓடிபி", "ధృవీకరణ కోడ్", "ఓటీపీ", "സ്ഥിരീകരണ കോഡ്", "ഒടിപി", "যাচাইকরণ কোড", "ওটিপি", "ચકાસણી કોડ", "ਪੁਸ਼ਟੀਕਰਨ ਕੋਡ", "验证码", "驗證碼", "認証コード", "確認コード", "認証番号", "인증번호", "인증 코드", "код подтверждения", "код из sms", "رمز التحقق", "código de verificación", "código de verificação", "code de vérification", "bestätigungscode", "doğrulama kodu", "kode verifikasi"]],
-    ["username", ["ಬಳಕೆದಾರ ಹೆಸರು", "उपयोगकर्ता नाम", "பயனர் பெயர்", "వినియోగదారు పేరు", "ഉപയോക്തൃനാമം", "ব্যবহারকারীর নাম", "用户名", "用戶名", "ユーザー名", "사용자 이름", "아이디", "имя пользователя", "логин", "اسم المستخدم", "nombre de usuario", "nom d'utilisateur", "benutzername", "nome de usuário", "kullanıcı adı", "nama pengguna"]],
-    ["firstName", ["ಮೊದಲ ಹೆಸರು", "पहला नाम", "पहले नाम", "முதல் பெயர்", "మొదటి పేరు", "ആദ്യ പേര്", "প্রথম নাম", "પ્રથમ નામ", "ਪਹਿਲਾ ਨਾਮ", "पहिले नाव", "имя", "الاسم الأول", "prénom", "vorname", "primer nombre", "nombre de pila", "primeiro nome", "nama depan", "名字"]],
-    ["lastName", ["ಕೊನೆಯ ಹೆಸರು", "ಉಪನಾಮ", "अंतिम नाम", "उपनाम", "सरनेम", "கடைசி பெயர்", "குடும்பப் பெயர்", "చివరి పేరు", "ഇരട്ടപ്പേര്", "അവസാന പേര്", "শেষ নাম", "পদবি", "છેલ્લું નામ", "અટક", "ਆਖਰੀ ਨਾਮ", "आडनाव", "शेवटचे नाव", "фамилия", "الاسم الأخير", "اسم العائلة", "nom de famille", "nachname", "apellido", "sobrenome", "nama belakang", "姓氏"]],
-    ["fullName", ["ಪೂರ್ಣ ಹೆಸರು", "पूरा नाम", "முழு பெயர்", "పూర్తి పేరు", "പൂർണ്ണ നാമം", "পুরো নাম", "સંપૂર્ણ નામ", "姓名", "お名前", "氏名", "성명", "полное имя", "الاسم الكامل", "nombre completo", "nom complet", "vollständiger name", "nome completo", "nama lengkap"]],
-    ["email", ["ಇಮೇಲ್", "ईमेल", "மின்னஞ்சல்", "ఇమెయిల్", "ഇമെയിൽ", "ইমেইল", "ઇમેઇલ", "ਈਮੇਲ", "邮箱", "郵箱", "电子邮件", "電子郵件", "メール", "이메일", "электронная почта", "эл. почта", "почта", "البريد الإلكتروني", "correo", "courriel", "e-posta", "surel"]],
-    ["phone", ["ಮೊಬೈಲ್", "ಫೋನ್", "ದೂರವಾಣಿ", "मोबाइल", "मोबाईल", "फ़ोन", "फोन", "மொபைல்", "தொலைபேசி", "మొబైల్", "ఫోన్", "മൊബൈൽ", "ഫോൺ", "মোবাইল", "ফোন", "મોબાઇલ", "ફોન", "ਮੋਬਾਈਲ", "ਫ਼ੋਨ", "手机", "手機", "电话", "電話", "携帯", "휴대폰", "전화번호", "телефон", "мобильный", "رقم الهاتف", "الجوال", "teléfono", "móvil", "téléphone", "telefon", "handynummer", "celular", "nomor hp", "nomor telepon"]],
-    ["password", ["ಪಾಸ್‌ವರ್ಡ್", "ಪಾಸ್ವರ್ಡ್", "पासवर्ड", "கடவுச்சொல்", "పాస్‌వర్డ్", "పాస్వర్డ్", "പാസ്‌വേഡ്", "পাসওয়ার্ড", "પાસવર્ડ", "ਪਾਸਵਰਡ", "密码", "密碼", "パスワード", "비밀번호", "пароль", "كلمة المرور", "كلمة السر", "contraseña", "mot de passe", "passwort", "kennwort", "senha", "şifre", "parola", "kata sandi"]],
-    ["dob", ["ಹುಟ್ಟಿದ ದಿನಾಂಕ", "ಜನ್ಮ ದಿನಾಂಕ", "जन्म तिथि", "जन्मतिथि", "பிறந்த தேதி", "పుట్టిన తేదీ", "ജനന തീയതി", "জন্ম তারিখ", "જન્મ તારીખ", "ਜਨਮ ਮਿਤੀ", "出生日期", "生日", "生年月日", "생년월일", "дата рождения", "تاريخ الميلاد", "fecha de nacimiento", "date de naissance", "geburtsdatum", "data de nascimento", "doğum tarihi", "tanggal lahir"]],
-  ];
-  function localizedType(text) {
-    const t = String(text || "").toLowerCase();
-    if (!t) return "";
-    for (let i = 0; i < L10N_TYPES.length; i++) {
-      const frags = L10N_TYPES[i][1];
-      for (let j = 0; j < frags.length; j++) if (t.indexOf(frags[j]) >= 0) return L10N_TYPES[i][0];
-    }
-    return "";
-  }
-
   function splitWords(v) {
     return String(v || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.:\/]+/g, " ");
   }
+  // v36: the search box of a list of years / months / days ("Birth year" on FydeOS): the box IS the date-of-birth part, whatever its
+  // placeholder ("Search") says. Decided from the list around it, so no year has to be tapped to record it.
+  function searchListDateType(el) {
+    try {
+      if ((el.tagName || "").toLowerCase() !== "input") return "";
+      const hay = ((el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.name || "") + " " + (el.type || "")).toLowerCase();
+      const looksSearch = /search|filter|find/.test(hay) || el.getAttribute("role") === "combobox";
+      if (!looksSearch) return "";
+      const page = ((document.body && document.body.innerText) || "").slice(0, 6000).toLowerCase();
+      const birthCtx = /\b(birth|born|dob|date of birth|age)\b/.test(page);
+      for (let q = el.parentElement, d = 0; q && d < 8 && q !== document.body; d++, q = q.parentElement) {
+        const near = (q.innerText || "").slice(0, 400).toLowerCase();
+        const m = /\b(birth\s*year|year of birth)\b/.exec(near);
+        if (m) return "dobYear";
+        if (/\bbirth\s*month\b/.test(near)) return "dobMonth";
+        if (/\bbirth\s*day\b/.test(near)) return "dobDay";
+        const lv = dateLeaves(q);
+        if (lv.length >= 3 && stacked(lv)) {
+          const sh = columnShape(lv);
+          if (sh && birthCtx) return sh === "year" ? "dobYear" : sh === "month" ? "dobMonth" : "dobDay";
+          return "";
+        }
+      }
+    } catch (_) {}
+    return "";
+  }
+  // a verification code drawn as 4-8 same-size boxes in one row (maxlength=1 ...), or one input that says it is a one-time code
+  function otpBoxes(el) {
+    try {
+      if (!el || el.tagName !== "INPUT") return null;
+      const okType = function (x) { return /^(text|tel|number|password|)$/.test(String(x.type || "text").toLowerCase()); };
+      if (!okType(el)) return null;
+      for (let q = el.parentElement, d = 0; q && q !== document.body && d < 4; d++, q = q.parentElement) {
+        const ins = Array.prototype.filter.call(q.querySelectorAll("input"), function (x) { return okType(x) && DD.visible(x); });
+        if (ins.length > 8) break;
+        if (ins.length < 4 || ins.indexOf(el) < 0) continue;
+        const r0 = el.getBoundingClientRect();
+        const same = ins.every(function (x) { const r = x.getBoundingClientRect(); return Math.abs(r.width - r0.width) < 6 && Math.abs(r.height - r0.height) < 6 && Math.abs(r.top - r0.top) < 8; });
+        if (!same) continue;
+        const hint = ins.every(function (x) { return x.maxLength === 1; }) || ins.every(function (x) { return /numeric|decimal|tel/.test(String(x.inputMode || "")) || /one-time-code/.test(String(x.autocomplete || "")); });
+        if (hint) return { boxes: ins, container: q };
+      }
+    } catch (_) {}
+    return null;
+  }
   function classify(el) {
+    try { if (otpBoxes(el) || (el.tagName === "INPUT" && /one-time-code/.test(String(el.autocomplete || el.getAttribute("autocomplete") || "")))) return "otp"; } catch (_) {}
+    { const sl = searchListDateType(el); if (sl) return sl; }
     const tag = (el.tagName || "").toLowerCase();
+    // v36: a link that leaves the page (a search result "Age Calculator - Birthday...") is a click, whatever words its text holds
+    if (tag === "a") {
+      const hrefA = String(el.getAttribute("href") || "").trim();
+      const roleA = (el.getAttribute("role") || "").toLowerCase();
+      if (hrefA && !/^(#|javascript:)/i.test(hrefA) && !/^(combobox|listbox|option|menuitem|tab)$/.test(roleA) && !el.hasAttribute("aria-haspopup")) return "";
+    }
     const type = (el.type || "").toLowerCase();
     const role = (el.getAttribute("role") || "").toLowerCase();
     const strongParts = [
@@ -766,7 +985,9 @@
     if (r !== "text" || buttonLike && !pickerish) {
       // a plain button never becomes a data field because the form around it talks about dates or phones
       if (buttonLike && !pickerish && ["countryCode", "country", "currency", "dob", "dobYear", "dobMonth", "dobDay", "state"].indexOf(r) !== -1 &&
-          !(r === "countryCode" && /^\+\d{1,4}$/.test((el.innerText || el.textContent || "").replace(/\s+/g, "")))) return "text";
+          !(r === "countryCode" && (/^\+\d{1,4}$/.test((el.innerText || el.textContent || "").replace(/\s+/g, "")) ||
+            (String(el.textContent || "").match(/\+\s?\d{1,4}(?!\d)/g) || []).length >= 4 ||
+            (/\+\s?\d{1,4}\)?\s*$/.test(String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()) && String(el.textContent || "").length <= 60)))) return "text";
       return r;
     }
     if (!fieldLike) return "text";
@@ -787,6 +1008,9 @@
 
   // ---- on-screen feedback: the badge sits on the tapped element ----
   let toastEl = null, toastTimer = null;
+  function clearToast() {
+    try { clearTimeout(toastTimer); if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl); toastEl = null; } catch (_) {}
+  }
   function toast(msg, color, target) {
     if (!CFG.TOASTS) return;
     try {
@@ -862,6 +1086,19 @@
     if (!S.outbox.length && S.pumpTimer) { clearInterval(S.pumpTimer); S.pumpTimer = null; }
   }
 
+  // no ack within ~2.5 s: tell the person, and send the SAME payload (same fid) once more. The engine drops a fid it already stored, so this can never add a second step.
+  function watchAck(item, targetEl, resend) {
+    if (!item || item.seq == null) return;
+    setTimeout(function () {
+      try {
+        if (!S.pending.has(item.seq) || item.__retried) return;
+        item.__retried = true;
+        log("NO ACK for seq " + item.seq + " (" + (item.kind || "") + " " + (item.displayLabel || "") + "): sending it again");
+        toast("\u26A0 Not saved yet \u2014 retrying", "#DC2626", targetEl);
+        resend();
+      } catch (_) {}
+    }, 2500);
+  }
   function sendToBridge(item, targetEl) {
     if (!IS_TOP) {
       // child frame: hand the tap to the top page, which owns the queue Kotlin drains
@@ -869,6 +1106,7 @@
       catch (e) { toast("\u26A0 cannot reach top page", "#DC2626", targetEl); return; }
       log("sent to top page from frame " + frameKey());
       toast("Captured \u2014 saving\u2026", "#D97706", targetEl);
+      watchAck(item, targetEl, function () { try { window.top.postMessage({ __ddgRec: "cap", payload: item }, "*"); } catch (_) {} });
       return;
     }
     if (S.outbox.length >= CFG.OUTBOX_MAX) {
@@ -876,8 +1114,10 @@
       S.outbox.shift();
     }
     S.outbox.push(item);
-    log("queued for native recorder (outbox=" + S.outbox.length + ")");
+    log("queued for native recorder (outbox=" + S.outbox.length + " kind=" + item.kind + ")");
+    if (item.kind === "Session") return;   // the dropdown session's own bookkeeping: silent
     toast("Captured \u2014 saving\u2026", "#D97706", targetEl);
+    watchAck(item, targetEl, function () { S.outbox.push(item); });
   }
 
   // ---- target resolution (walks the composed path, so open shadow DOM works) ----
@@ -1179,7 +1419,8 @@
         } catch (_) {}
       }
     }
-    if (!actual) return null;
+    if (!actual) { const wc0 = wrapperControl(path[0]); return wc0 || null; }
+    if (!/^(INPUT|TEXTAREA|SELECT|BUTTON|A|LABEL)$/.test(actual.tagName)) { const wc1 = wrapperControl(actual); if (wc1) return wc1; }
 
     // v30: the flag / "+91" / chevron of a dial-code picker is one control (never the phone box next to it)
     try {
@@ -1212,6 +1453,21 @@
     return actual;
   }
 
+  // A custom tick box / radio is drawn by a wrapper, label or span around a (often hidden) <input type=checkbox|radio>: a tap anywhere on that
+  // wrapper is a tap on the box. Only when the wrapper holds exactly ONE such input and no other control.
+  function wrapperControl(start) {
+    try {
+      for (let q = start, d = 0; q && d < 3 && q !== document.body; d++, q = q.parentElement) {
+        const r = q.getBoundingClientRect();
+        if (r.width > 520 || r.height > 140) return null;
+        const boxes = q.querySelectorAll("input[type=checkbox],input[type=radio]");
+        if (boxes.length === 1 && !q.querySelector("button,a[href],select,textarea,input:not([type=checkbox]):not([type=radio]):not([type=hidden])")) return boxes[0];
+        if (boxes.length > 1) return null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   // v21: every drop is now visible on screen (grey toast with the reason)
   function ignore(msg, target) {
     S.ignored++;
@@ -1220,10 +1476,28 @@
   }
 
   const lastTap = { t: 0, x: -1, y: -1 };
+  // ONE physical tap arrives as pointerup, touchend and click. The first of them decides; the others are the same tap. On a busy page the
+  // click can arrive AFTER the list closed and land on the control underneath (the State box now showing "Haryana"): it must never become a step.
+  const handled = { t: 0, x: -1e9, y: -1e9 };
+  function tapPoint(e) {
+    try {
+      const ct = e.changedTouches && e.changedTouches[0];
+      if (ct) return { x: ct.clientX, y: ct.clientY };
+      if (typeof e.clientX === "number") return { x: e.clientX, y: e.clientY };
+    } catch (_) {}
+    return null;
+  }
   function processEvent(e, src) {
     try {
       if (!S.active) return;
       if (S.isPaused) { ignore("IGNORED (" + src + "): recorder paused"); return; }
+      if (src !== "focusin") {
+        const pt = tapPoint(e), nowG = Date.now();
+        if (pt) {
+          if (nowG - handled.t < 900 && Math.abs(pt.x - handled.x) <= 16 && Math.abs(pt.y - handled.y) <= 16) { S.ignored++; log("IGNORED (" + src + "): the same tap, already handled"); return; }
+          handled.t = nowG; handled.x = pt.x; handled.y = pt.y;
+        }
+      }
 
       const path = pathOf(e);
       if (!path.length) { ignore("IGNORED (" + src + "): no target"); return; }
@@ -1235,7 +1509,7 @@
       if (src === "focusin") {
         const ft = e.target;
         let inside = false;
-        if (ft && ft.getBoundingClientRect && Date.now() - lastTap.t < 2000) {
+        if (ft && ft.getBoundingClientRect && Date.now() - lastTap.t < 600) {
           const r = ft.getBoundingClientRect();
           inside = lastTap.x >= r.left - 8 && lastTap.x <= r.right + 8 && lastTap.y >= r.top - 8 && lastTap.y <= r.bottom + 8;
         }
@@ -1244,6 +1518,32 @@
 
       // v29: the tap on the frame element itself (the real tap is recorded inside the frame)
       if (path[0] && /^(IFRAME|FRAME)$/.test(path[0].tagName || "")) { S.ignored++; log("IGNORED (" + src + "): frame element"); return; }
+
+      // an open dropdown session owns every tap inside its popup (row, search box, index letter, close) and the control itself.
+      // A tap outside ends the session and is an ordinary tap: nothing outside an open list is ever swallowed.
+      if (SESSION) {
+        const who = SESSION.owner(path);
+        if (who === "popup") {
+          const r = SESSION.tap(path);
+          ignore("IGNORED (" + src + "): " + (r.row ? "a value of the dropdown list" : "inside the dropdown list"), path[0]); return;
+        }
+        if (who === "host") { S.ignored++; log("IGNORED (" + src + "): the dropdown control again (same step)"); return; }
+        SESSION.end("tap outside the popup");
+      }
+      if (!SESSION && RECENT && Date.now() - RECENT.t < 90000 && RECENT.meta && RECENT.el && RECENT.el.isConnected) {
+        // the list opened after the control's session gave up (slow page): its rows are still values, not new steps
+        const inf = DD.listAround(path[0], RECENT.host, { startHref: RECENT.href, type: RECENT.meta.type });
+        if (inf) {
+          log("a tap on a row of a list that opened late: back to the control's session");
+          const rc = RECENT; RECENT = null;
+          startSession(rc.el, rc.meta, { info: inf });
+          const who2 = SESSION && SESSION.owner(path);
+          if (who2 === "popup") { const r2 = SESSION.tap(path); ignore("IGNORED (" + src + "): " + (r2.row ? "a value of the dropdown list" : "inside the dropdown list"), path[0]); return; }
+        }
+      }
+
+      // a value of a long list of countries / codes / currencies whose session is gone: not a step
+      if (!SESSION && path[0] && DD.dataListRow && DD.dataListRow(path[0], pickerTappedRecently())) { ignore("IGNORED (" + src + "): a value of a long list of countries / codes / currencies", path[0]); return; }
 
       let wheel = null;
       try { wheel = wheelDetect(path, e); } catch (_) {}
@@ -1299,10 +1599,6 @@
       if (!actual.isConnected || (actual.tagName === "INPUT" && (actual.type || "").toLowerCase() === "hidden")) { ignore("IGNORED (" + src + "): hidden input " + describe(actual), actual); return; }
 
       const now = Date.now();
-      // v27: the X / close icon of a "Choose country" style popup is not a step
-      if (now - lastPickerAt < 60000 && isCloseLike(actual) && insidePopup(actual)) {
-        ignore("IGNORED (" + src + "): closing a picker list", actual); return;
-      }
       if (actual === lastTarget && now - lastTime < (isTextField(actual) ? 1200 : 500)) { return; }
       lastTarget = actual;
       lastTime = now;
@@ -1312,36 +1608,80 @@
       const role = (actual.getAttribute("role") || "").toLowerCase();
       const semanticField = FIELD_ROLES.indexOf(role) !== -1 ||
         actual.matches("[aria-haspopup='listbox'],[aria-autocomplete],[data-datepicker],[data-date-picker],[data-type='fydeos_select'],.choose_value,#selectedCountry,.hwid-selectedCountryName,[id*='selectedCountry'],[class*='date-picker'],[class*='datepicker'],[class*='MuiSelect'],[class*='ant-select'],[class*='react-select']") || isCustomSelectLike(actual);
+      // A long list of years with a SEARCH box on top (FydeOS "Birth year"): the box already recorded is the field; the row tapped is its
+      // answer, not a "date wheel". Turn that box into the Birth Year field and record no second step.
+      if (wheel && lastTextCap && now - lastTextCap.t < 90000 && lastTextCap.el && lastTextCap.el.isConnected) {
+        try {
+          const sb = lastTextCap.el;
+          const hay = ((sb.getAttribute("placeholder") || "") + " " + (sb.getAttribute("aria-label") || "") + " " + (sb.name || "") + " " + (sb.type || "")).toLowerCase();
+          let samePopup = false;
+          for (let q = sb.parentElement, d = 0; q && d < 8 && q !== document.body; d++, q = q.parentElement) if (q.contains(actual)) { samePopup = true; break; }
+          if ((/search|filter|find/.test(hay) || sb.getAttribute("role") === "combobox") && samePopup) {
+            const t = wheel.type === "dobYear" || wheel.type === "dobMonth" || wheel.type === "dobDay" ? wheel.type : "dobYear";
+            const upd = { kind: "Update", op: "retype", fid: lastTextCap.fid, fieldType: t, cssSelector: lastTextCap.css, xpath: lastTextCap.xpath, frameHost: lastTextCap.frameHost, frameDepth: lastTextCap.frameDepth, seq: ++S.seq };
+            S.pending.set(upd.seq, { el: sb, label: "retype " + t });
+            sendToBridge(upd, sb);
+            lastTextCap = null;
+            ignore("IGNORED (" + src + "): a row of the list that belongs to the search box above it", actual);
+            return;
+          }
+        } catch (_) {}
+      }
       if (wheel) {
         if ((lastWheelCol === actual && now - lastWheelAt < 30000) || (wheelSeen.get(actual) && now - wheelSeen.get(actual) < 120000)) { ignore("IGNORED (" + src + "): same wheel tapped again", actual); return; }
         lastWheelCol = actual; lastWheelAt = now; wheelSeen.set(actual, now);
       }
       let inferredType = wheel ? wheel.type : classify(actual);
+      // the opener shows "+NN" beside a phone box: it is the country code, whatever its label says ("Area Code")
+      if (!wheel && inferredType !== "countryCode" && !isTextField(actual) && actual.tagName !== "SELECT") {
+        try {
+          // the flag, the +NN text and the chevron are one control: judge the whole wrapper, not the piece that was touched
+          const hh0 = DD.controlOf(actual), hostT = hh0 && hh0 !== actual ? hh0 : actual;
+          const ot0 = ((hostT.innerText || hostT.textContent || "") || DD.valueOf(hostT)).replace(/\s+/g, " ").trim();
+          if (ot0.length <= 14 && /^(?:[^\d+\s]{0,6}\s?)?\+\s?\d{1,4}\)?(?:\s?[^\d\s]{0,2})?$/.test(ot0) && (nearPhoneInput(hostT) || nearPhoneInput(actual))) { log("classify: +NN opener beside a phone box -> countryCode (was " + inferredType + ")"); inferredType = "countryCode"; }
+        } catch (_) {}
+      }
       // v32: a button / box that opens a calendar ("Pick a date") is a date of birth, never a choice
       if (!wheel && tag !== "select" && !isTextField(actual) && (inferredType === "text" || inferredType === "unknown" || inferredType === "")) {
         let dateTrig = false;
-        try {
+        const realLink = tag === "a" && /^(https?:|\/)/i.test(String(actual.getAttribute("href") || "").trim()) && !actual.hasAttribute("aria-haspopup");
+        if (!realLink) try {
           const lbl = ((actual.innerText || actual.textContent || "") + " " + (actual.getAttribute("aria-label") || "") + " " + (actual.getAttribute("placeholder") || "") + " " + (actual.getAttribute("class") || "") + " " + (actual.id || "")).toLowerCase();
           if (/\b(date|dob|birth|birthday|calendar|datepicker|date-picker)\b/.test(lbl) || /(date|calendar)/.test(lbl)) dateTrig = true;
           else if (actual.querySelector && actual.querySelector("[class*='calendar' i],[class*='date' i],[data-icon*='calendar' i],[aria-label*='calendar' i]")) dateTrig = true;
           else if (actual.matches("[data-datepicker],[data-date-picker],[class*='datepicker' i],[class*='date-picker' i]")) dateTrig = true;
         } catch (_) {}
-        if (dateTrig) { inferredType = "dob"; lastChoiceEl = actual; lastChoiceAt = now; }
+        if (dateTrig) inferredType = "dob";
       }
-      // a drop-down with options that matches no data type ("monthly volume"): the step re-picks what was chosen now
-      let isChoice = !wheel && tag === "select" && inferredType === "text";
-      // v31: a custom (non-native) drop-down with no data type of its own ("Expertise": Beginner / Intermediate / Expert)
-      let customChoice = false;
-      if (!wheel && !isChoice && tag !== "select" && !isTextField(actual) && !dialTrigger && (inferredType === "text" || inferredType === "unknown" || inferredType === "") &&
-          (role === "combobox" || /^(listbox|true)$/i.test(actual.getAttribute("aria-haspopup") || "") || isCustomSelectLike(actual)) &&
-          !/\b(menu|navigation|nav|toggle|hamburger|more|options?\s*menu|account)\b/i.test((actual.getAttribute("aria-label") || "") + " " + (actual.getAttribute("class") || "")) && actual.getAttribute("aria-haspopup") !== "menu") {
-        isChoice = true; customChoice = true;
+      // a radio of a GROUP (Gender, Years of Experience): the group is ONE choice step that remembers the option; tapping another option
+      // replaces it (an update, never a new step). A lone radio / radio card stays an ordinary tap.
+      let radioGrp = null, radioOption = "";
+      if (!wheel && (type === "radio" || role === "radio")) {
+        radioGrp = radioGroupOf(actual);
+        if (radioGrp) {
+          radioOption = ownLabelText(actual) || cleanText(actual.value || "");
+          const prevG = RADIOGRP.get(radioGrp.container);
+          if (prevG && !FORGOTTEN.has(prevG.fid) && radioOption) {
+            prevG.meta.chosen = radioOption;
+            sendUpdate(prevG.meta, "choice", { makeChoice: true, chosen: radioOption });
+            S.ignored++; log("radio group: option \"" + radioOption + "\" replaces the pick of step fid " + prevG.fid);
+            return;
+          }
+          inferredType = "choice";
+        }
       }
-      // a row of the list that choice just opened is the answer, not a new step
-      if (!wheel && !isChoice && lastChoiceEl && lastChoiceEl !== actual && now - lastChoiceAt < 20000 && tag !== "input" && tag !== "select" && !isTextField(actual)) {
-        if (inOpenList(lastChoiceEl, actual)) { ignore("IGNORED (" + src + "): an option of the list just opened", actual); return; }
+      // a native <select> of no known type ("monthly volume") with a short list is a choice; a long one is an ordinary field
+      let isChoice = (!wheel && tag === "select" && inferredType === "text" && DD.nativeInfo(actual).short) || (!!radioGrp && !!radioOption);
+      // the dropdown this tap belongs to was already recorded (a popup proved it): opening it again, by any part of it, never adds a step
+      if (!wheel) {
+        const hostNow = DD.controlOf(actual), known0 = hostNow && DDHOSTS.get(hostNow), known = known0 && !FORGOTTEN.has(known0.fid) ? known0 : null;
+        if (known0 && !known) DDHOSTS.delete(hostNow);
+        if (known) {
+          if (SESSION) SESSION.end("reopened");
+          startSession(actual, known);
+          S.ignored++; log("IGNORED (" + src + "): same dropdown opened again (fid " + known.fid + ")"); return;
+        }
       }
-      if (isChoice) { lastChoiceEl = actual; lastChoiceAt = now; }
       if (isChoice) inferredType = "choice";
       // nothing we know ("Subjects", "Card number"): leave it unassigned so the person can name it (custom field) right in the HUD
       if (!wheel && inferredType === "text" && (tag === "input" || tag === "textarea")) inferredType = "unknown";
@@ -1350,18 +1690,6 @@
         lastFieldContextAt = Date.now();
       }
       const isDatePart = ["dob", "dobYear", "dobMonth", "dobDay"].indexOf(inferredType) !== -1;
-      if (["country", "countryCode", "currency", "state"].indexOf(inferredType) !== -1 && !isTextField(actual)) {
-        // the same picker tapped again (to close it, or to re-open it) is still ONE step
-        if (lastPickerEl === actual && now - lastPickerAt < 20000) { ignore("IGNORED (" + src + "): same picker tapped again", actual); return; }
-        // a row of the list this picker just opened (same kind of field again, inside the list or right under the picker): the choice, not a new field
-        if (lastPickerEl && lastPickerEl !== actual && lastPickerType === inferredType && now - lastPickerAt < 20000 && tag !== "input" && tag !== "select" && role !== "combobox" && !actual.hasAttribute("aria-haspopup")) {
-          if (inOpenList(lastPickerEl, actual)) {
-            lastPickedText = (actual.innerText || actual.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
-            ignore("IGNORED (" + src + "): an option of the list just opened", actual); return;
-          }
-        }
-        lastPickerEl = actual; lastPickerAt = now; lastPickerType = inferredType;
-      }
       // v21: "state" added so custom state/province dropdowns are Fields, not ClickNext
       const isSemanticPicker = ["country", "countryCode", "currency", "state"].indexOf(inferredType) !== -1;
       const clickOnly = inferredType === "clickonly";
@@ -1416,7 +1744,15 @@
           const o = sel.options[sel.selectedIndex]; return o ? (o.text || o.label || o.value || "").replace(/\s+/g, " ").trim().slice(0, 90) : "";
         } catch (_) { return ""; }
       };
+      // a box / tick that already is a step of this recording: tapping it again (to dismiss a suggestion, to move the caret) adds nothing
+      if (!wheel && kind === "Field" && (tag === "input" || tag === "textarea" || tag === "select") && FIELDREC.has(actual) && !FORGOTTEN.has(FIELDREC.get(actual))) {
+        S.ignored++; log("IGNORED (" + src + "): this field is already a step (fid " + FIELDREC.get(actual) + ")"); return;
+      }
+      const otpG = wheel ? null : otpBoxes(actual);
+      const fidNow = (otpG && OTPFID.get(otpG.container)) || newFid();
+      if (otpG) OTPFID.set(otpG.container, fidNow);
       const payload = {
+        fid: fidNow,
         kind: kind, tag: tag, domType: type,
         name: actual.getAttribute("name") || "",
         domId: actual.id || "",
@@ -1439,70 +1775,48 @@
         frameHost: IS_TOP ? "" : frameKey(),
         frameDepth: IS_TOP ? 0 : frameDepth(),
         frameUrl: IS_TOP ? "" : String(location.href).slice(0, 200),
-        displayLabel: niceLabel(actual, label) || "Element",
+        displayLabel: radioGrp ? radioGroupLabel(radioGrp, actual) : (niceLabel(actual, label) || "Element"),
         wheel: !!wheel,
-        chosen: isChoice ? chosenNow(actual) : "",
+        chosen: radioGrp && radioOption ? radioOption : (isChoice ? chosenNow(actual) : ""),
         buttonLabel: kind === "ClickNext" ? (shortCaption(label, path[0]) || "Button") : "",
         verified: true,
       };
+      // v38: is this a SECOND, different control next to a dropdown recorded earlier (two "Select Country" boxes)? The engine drops a tap
+      // that "looks like the same dropdown" by label / type / time; for a control that is another element on the page it must not.
+      try {
+        if (!wheel && kind === "Field" && DD.isCandidate(actual, inferredType)) {
+          const hostNow2 = DD.controlOf(actual) || actual;
+          DDRECORDED.forEach(function (h, i) { if (!h.isConnected) DDRECORDED.splice(i, 1); });
+          if (DDRECORDED.indexOf(hostNow2) < 0) {
+            payload.distinctControl = DDRECORDED.some(function (h) { return h !== hostNow2 && !h.contains(hostNow2) && !hostNow2.contains(h); });
+            DDRECORDED.push(hostNow2);
+            if (DDRECORDED.length > 60) DDRECORDED.shift();
+          }
+        }
+      } catch (_) {}
       // v30: tap + the focus it causes (or a second event for the same tap) are one step
-      if (!wheel && S.lastCap && S.lastCap.el === actual && Date.now() - S.lastCap.t < 1500) { S.ignored++; log("IGNORED (" + src + "): same control just recorded"); return; }
-      S.lastCap = { el: actual, t: Date.now() };
+      if (!wheel && S.lastCap && S.lastCap.el === actual && Date.now() - S.lastCap.t < 1500 && !FORGOTTEN.has(S.lastCap.fid)) { S.ignored++; log("IGNORED (" + src + "): same control just recorded"); return; }
+      S.lastCap = { el: actual, t: Date.now(), fid: fidNow };
       S.captured++;
       log("CAPTURED (" + src + "):", tag, payload.displayLabel);
       payload.seq = ++S.seq;
       S.pending.set(payload.seq, { el: actual, label: payload.displayLabel || tag });
       if (S.pending.size > 30) S.pending.delete(S.pending.keys().next().value);
       sendToBridge(payload, actual);
+      if (!wheel && kind === "Field") FIELDREC.set(actual, payload.fid);
+      if (radioGrp && radioOption) RADIOGRP.set(radioGrp.container, { fid: payload.fid, meta: { fid: payload.fid, css: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth, displayLabel: payload.displayLabel, ariaLabel: payload.ariaLabel, placeholder: payload.placeholder, el: actual } });
+      if (isTextField(actual)) lastTextCap = { el: actual, t: Date.now(), fid: payload.fid, css: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth };
 
-      // v33: a tap on a plain button / box that then opens a list of countries or dial codes (Bybit "Location", eBay flag) was
-      // the COUNTRY / COUNTRY CODE picker: turn the step into that field, and ignore the rows tapped inside the list
-      if (!wheel && !isChoice && !isTextField(actual) && tag !== "select" && !isDatePart && kind === "ClickNext") {
-        const opener = actual;
-        const check = function (attempt) {
-          try {
-            const t = sniffListType(opener);
-            if (t) {
-              const upd = { kind: "Update", op: "retype", fieldType: t, cssSelector: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth, seq: ++S.seq };
-              S.pending.set(upd.seq, { el: opener, label: "retype " + t });
-              sendToBridge(upd, opener);
-              lastPickerEl = opener; lastPickerAt = Date.now(); lastPickerType = t;
-              lastChoiceEl = opener; lastChoiceAt = Date.now();
-              lastFieldContext = t; lastFieldContextAt = Date.now();
-            } else if (attempt < 3) setTimeout(function () { check(attempt + 1); }, 600);
-          } catch (_) {}
-        };
-        setTimeout(function () { check(1); }, 500);
+      // a tap on a control that may be a dropdown starts the session that decides, by what appears next, whether it is one
+      let sessionStarted = false;
+      if (!wheel && !isDatePart && DD.isCandidate(actual, inferredType)) {
+        sessionStarted = true;
+        startSession(actual, { fid: payload.fid, type: inferredType === "choice" ? "" : inferredType, css: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth,
+          displayLabel: payload.displayLabel, ariaLabel: payload.ariaLabel, placeholder: payload.placeholder });
       }
 
-      // the option is picked AFTER the tap: tell the step what was chosen
-      if (isChoice) {
-        const onPick = function () {
-          const upd = { kind: "Update", op: "choice", cssSelector: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth, chosen: chosenNow(actual), seq: ++S.seq };
-          S.pending.set(upd.seq, { el: actual, label: "choice " + upd.chosen });
-          sendToBridge(upd, actual);
-        };
-        try {
-          if (customChoice) {
-            // no change event on a custom control: watch what it shows until the new value has stayed for a moment
-            const t0 = chosenNow(actual); let last = t0, stable = 0, ticks = 0, sent = false;
-            const iv = setInterval(function () {
-              ticks++;
-              const t = chosenNow(actual);
-              if (t && t !== t0) { if (t === last) stable++; else { stable = 0; last = t; } } 
-              if (stable >= 2 || ticks > 300) {
-                clearInterval(iv);
-                if (!sent && t && t !== t0) { sent = true; onPick(); }
-              }
-            }, 400);
-          } else {
-            actual.addEventListener("change", onPick);
-            setTimeout(function () { try { actual.removeEventListener("change", onPick); } catch (_) {} }, 120000);
-          }
-        } catch (_) {}
-      }
-
-      if (isTextField(actual)) { try { actual.blur(); } catch (_) {} }
+      // (a text box is only blurred to keep the keyboard away; the input of a dropdown must keep focus or the page closes its own list)
+      if (isTextField(actual) && !sessionStarted) { try { actual.blur(); } catch (_) {} }
     } catch (err) {
       warn("processEvent failed:", err && err.message);
     }
@@ -1512,13 +1826,32 @@
   const processed = new WeakSet();
   const HANDLERS = {};
 
+  const ROOT_EVENTS = /^(touchstart|touchend|touchmove|pointerdown|pointerup|click|focusin)$/;
   function on(type, fn, opts) {
     window.addEventListener(type, fn, opts);
     S.listeners.push([type, fn, opts]);
+    try { if (ROOT_EVENTS.test(type) && g.__ddgShadow) g.__ddgShadow.roots.forEach(function (r) { r.addEventListener(type, fn, opts); }); } catch (_) {}
+  }
+  // a closed shadow root made after the listeners were set: give it the same listeners (its inner taps are invisible from the window)
+  try {
+    if (g.__ddgShadow) g.__ddgShadow.onRoot = function (root) {
+      try { S.listeners.forEach(function (l) { if (ROOT_EVENTS.test(l[0])) root.addEventListener(l[0], l[1], l[2]); }); } catch (_) {}
+    };
+  } catch (_) {}
+  // the window-level listener sees only the host of a closed root: leave that tap to the listener inside the root, which sees the real target
+  function inClosedRoot(e) {
+    try {
+      const C = g.__ddgShadow && g.__ddgShadow.closed; if (!C) return false;
+      const p = e.composedPath && e.composedPath();
+      if (!p || e.currentTarget !== window) return false;
+      for (let i = 0; i < p.length; i++) if (C.has(p[i])) return true;
+    } catch (_) {}
+    return false;
   }
 
   function track(type, fn) {
     const h = function (e) {
+      if (inClosedRoot(e)) return;
       if (type === "click" || type === "pointerup" || type === "touchend") S.seen = (S.seen || 0) + 1;
       if (processed.has(e)) return;
       processed.add(e);
@@ -1563,8 +1896,10 @@
           const p = S.pending.get(d.localId);
           S.pending.delete(d.localId);
           const label = p ? p.label : "";
-          if (d.ok) toast("\u2713 Recorded " + (d.msg || "") + (label ? ": " + label : ""), "#10B981", p && p.el);
-          else toast("\u2717 Not recorded: " + d.msg, "#DC2626", p && p.el);
+          if (d.ok) { if (!/^pending/.test(String(d.msg || ""))) toast("\u2713 Recorded " + (d.msg || "") + (label ? ": " + label : ""), "#10B981", p && p.el); }
+          else if (!/^same dropdown/.test(String(d.msg || ""))) toast("\u2717 Not recorded: " + d.msg, "#DC2626", p && p.el);
+        } else if (d.__ddgRec === "forget") {
+          if (d.fid) { FORGOTTEN.add(String(d.fid)); if (lastTarget) lastTarget = null; relayForget(d.fid); }
         } else if (d.__ddgRec === "ctl") {
           if (d.cmd === "pause") { S.isPaused = true; restoreKeyboard(); }
           else if (d.cmd === "resume") S.isPaused = false;
@@ -1655,7 +1990,9 @@
     on("click", track("click", function (e) { processEvent(e, "click"); }), cap);
 
     on("focusin", track("focusin", function (e) {
-      suppressKeyboard(e, true);
+      // blurring is for plain text boxes only: the input of a dropdown must keep focus or the page closes its own list
+      const real = (pathOf(e)[0]) || e.target;   // inside a shadow root the event target is the host, the real box is first in the path
+      suppressKeyboard(e, !DD.isCandidate(real, ""));
       const t = e.target;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) processEvent(e, "focusin");
     }), cap);
@@ -1707,6 +2044,7 @@
 
   // ---- lifecycle ----
   function stop() {
+    try { if (SESSION) SESSION.end("recording stopped"); } catch (_) {}
     if (IS_TOP && S.active) relayCtl("stop");
     S.active = false;
     restoreKeyboard();
@@ -1731,17 +2069,19 @@
       S.onReady = function () { ensureStyle(); };
       document.addEventListener("DOMContentLoaded", S.onReady, { once: true });
     }
-    HTMLElement.prototype.focus = wrappedFocus;
     bindListeners();
     evProto.stopPropagation = wrappedStop;
     evProto.stopImmediatePropagation = wrappedStopImm;
     S.active = true;
     g.__ddgRecorderState = S;
+    log("recording started on " + String(location.href).slice(0, 80));
     S.watchdog = setInterval(function () { verifyListeners("watchdog"); }, 2000);
+    resumePageSession();
 
     g.__automationRecorderPause = function () { S.isPaused = true; restoreKeyboard(); relayCtl("pause"); log("Recorder paused"); };
     g.__automationRecorderResume = function () { S.isPaused = false; relayCtl("resume"); log("Recorder resumed"); };
     g.__automationRecorderStop = stop;
+    g.__automationRecorderForget = function (fid) { try { FORGOTTEN.add(String(fid)); lastTarget = null; relayForget(fid); log("step deleted: its field can be recorded again (fid " + fid + ")"); } catch (_) {} };
     g.__automationRecorderDrain = function () {
       if (!S.outbox.length) return "";
       return JSON.stringify(S.outbox.splice(0, S.outbox.length));
@@ -1754,8 +2094,8 @@
         try { p.src.postMessage({ __ddgRec: "ack", localId: p.localId, ok: !!ok, msg: msg }, "*"); } catch (_) {}
         return;
       }
-      if (ok) toast("\u2713 Recorded " + (msg || "") + (label ? ": " + label : ""), "#10B981", p && p.el);
-      else toast("\u2717 Not recorded: " + msg, "#DC2626", p && p.el);
+      if (ok) { if (!/^pending/.test(String(msg || ""))) toast("\u2713 Recorded " + (msg || "") + (label ? ": " + label : ""), "#10B981", p && p.el); }
+      else if (!/^same dropdown/.test(String(msg || ""))) toast("\u2717 Not recorded: " + msg, "#DC2626", p && p.el);
     };
     g.__automationRecorderHealth = function () {
       return JSON.stringify({

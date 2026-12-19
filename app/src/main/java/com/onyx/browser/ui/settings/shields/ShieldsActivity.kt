@@ -413,7 +413,7 @@ fun ShieldsScreen(
             CategoryHeader("Trackers & Ads")
             CardContainer {
                 SwitchPreference(
-                    title = "Zen Shields (AdBlock)",
+                    title = "Manta Shields (AdBlock)",
                     subtitle = "Block ads, malicious trackers, and popups natively via Brave adblock-rust",
                     icon = Icons.Default.Shield,
                     checked = isAdBlock,
