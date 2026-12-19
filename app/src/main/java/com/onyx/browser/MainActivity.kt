@@ -676,14 +676,6 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
         navigationCoordinator = NavigationCoordinator(this, preferences)
         webChromeCoordinator = WebChromeCoordinator(this, preferences)
         tabManager = TabCoordinator(this, lifecycleScope)
-        tabSwipeController = TabSwipeController(
-            bar = binding.topBarBox,
-            content = binding.swipeRefreshLayout,
-            tabs = { if (tabManager.activeTab.value?.isIncognito == true) tabManager.incognitoTabs.value else tabManager.normalTabs.value },
-            activeTabId = { tabManager.activeTab.value?.id },
-            select = { tabManager.switchToTab(it) },
-            blocked = { (::searchController.isInitialized && searchController.isSearchMode) || binding.etUrl.hasFocus() }
-        )
         tabManager.onTabClosedListener = { tab ->
             previewTabsFromDownloads.remove(tab.id)
             previewTabsFromExternal.remove(tab.id)
@@ -694,6 +686,15 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // needs the inflated layout (binding) and tabManager: built here, never earlier in onCreate
+        tabSwipeController = TabSwipeController(
+            bar = binding.topBarBox,
+            content = binding.swipeRefreshLayout,
+            tabs = { if (tabManager.activeTab.value?.isIncognito == true) tabManager.incognitoTabs.value else tabManager.normalTabs.value },
+            activeTabId = { tabManager.activeTab.value?.id },
+            select = { tabManager.switchToTab(it) },
+            blocked = { (::searchController.isInitialized && searchController.isSearchMode) || binding.etUrl.hasFocus() }
+        )
         toolbarLayoutDelegate = ToolbarLayoutController(this, binding, preferences)
         browserMenuCoordinator = BrowserMenuCoordinator(this, binding, preferences)
         fileChooserCoordinator = FileChooserCoordinator(
