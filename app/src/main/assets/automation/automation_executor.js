@@ -1553,16 +1553,16 @@
     var items = wheelItems(col, kind);
     if (!items.length) return { items: items };
     var center = wheelSelected(items, col), marked = !!center;
+    // the middle of the visible window: where the page's selection line is (edge rows can be empty, so the items' own middle is not reliable)
+    var cr = col.getBoundingClientRect(), vh = col.ownerDocument.defaultView.innerHeight;
+    var mid = (Math.max(cr.top, 0) + Math.min(cr.bottom, vh)) / 2;
+    if (!(cr.height > 0) || Math.min(cr.bottom, vh) - Math.max(cr.top, 0) < 20) mid = (items[0].cy + items[items.length - 1].cy) / 2;
     if (!center) {
-      // nearest to the middle of the visible window (edge rows can be empty, so the items' own middle is not reliable)
-      var cr = col.getBoundingClientRect(), vh = col.ownerDocument.defaultView.innerHeight;
-      var mid = (Math.max(cr.top, 0) + Math.min(cr.bottom, vh)) / 2;
-      if (!(cr.height > 0) || Math.min(cr.bottom, vh) - Math.max(cr.top, 0) < 20) mid = (items[0].cy + items[items.length - 1].cy) / 2;
       center = items[0];
       items.forEach(function (i) { if (Math.abs(i.cy - mid) < Math.abs(center.cy - mid)) center = i; });
     }
     var first = items[0].n, last = items[items.length - 1].n;
-    return { items: items, center: center, marked: marked, sign: last > first ? 1 : last < first ? -1 : 0 };
+    return { items: items, center: center, marked: marked, mid: mid, sign: last > first ? 1 : last < first ? -1 : 0 };
   }
   // the date the page shows above the wheels ("03/10/2005"): the most reliable read-out of what is selected
   function headerPart(col, kind) {
@@ -1702,6 +1702,27 @@
         await sleep(150); continue;
       }
       var haveCenter = s.items.length >= 1 && s.center;
+      // v39: a wheel that does not mark its selected row (Huawei's year column) selects on the row that sits ON the selection line.
+      // A drag that ends between two rows leaves the page without a selection (the highlight is gone, its date keeps the old year).
+      // At the target row, nudge it onto the line with small drags, learning how far the wheel follows the finger.
+      if (!s.marked && haveCenter && s.center.n === dp.n && (W.alignTries || 0) < 8) {
+        var off = s.center.cy - s.mid, tol = Math.max(3, (W.rowH || 20) * 0.12);
+        if (W.alignReq != null && W.alignPrevOff != null) {
+          var shift = W.alignPrevOff - off;
+          if (Math.abs(shift) > 0.5) { var ratio = shift / W.alignReq; W.alignK = Math.min(4, Math.max(0.25, Math.abs(ratio))); W.alignS = ratio < 0 ? -1 : 1; }
+        }
+        if (Math.abs(off) > tol) {
+          W.alignTries = (W.alignTries || 0) + 1;
+          var K = W.alignK || 1, S = W.alignS || 1, f = -off / (K * S);
+          if (Math.abs(f) < 10) f = f < 0 ? -10 : 10;
+          W.alignReq = f; W.alignPrevOff = off;
+          var cx2 = visibleRect(col);
+          if (g.__ddgFam && g.__ddgFam !== "none") { await fireDrag(col, g.__ddgFam, f); await sleep(300); continue; }
+          var nat2 = nativeInfo(col, null, null, null, null, true), y0 = s.mid;
+          lockPage(true);
+          return { ok: false, stage: "wheel", err: "wheel needs a drag", swipe: { x: cx2.left + cx2.width / 2, y: y0, y2: y0 + f, dpr: nat2.dpr, vx: nat2.vx, vy: nat2.vy, vs: nat2.vs } };
+        }
+      }
       // a date text that does not change when the wheel moves is not a read-out: stop trusting it
       if (W.prevHdr !== undefined && W.prevHdr !== null && s.header === W.prevHdr && haveCenter && W.prevRaw !== undefined && s.center.n !== W.prevRaw) {
         // v38: the drawn wheel moved but the page's date did not (Huawei: the wheel showed 1992 while the page's date stayed 17/12/2026).
@@ -2088,6 +2109,10 @@
   }
   async function fill(p) {
     var started = Date.now(), el = null;
+    // v39: the 2nd, 3rd... pick of a multi-choice: the control changed after the first pick (a chip took the place of the placeholder,
+    // the search box lost its attributes), so what was recorded no longer finds it. It is the control the first pick used.
+    var mkey = [p.css || "", p.xpath || "", p.id || "", p.name || "", (p.hints || []).join("|")].join("\u00a6");
+    if (p.multiIndex > 0 && g.__ddgMultiHost && g.__ddgMultiHost.key === mkey && g.__ddgMultiHost.el.isConnected) el = g.__ddgMultiHost.el;
     while (Date.now() - started < ELEMENT_WAIT_MS && !el) { el = findElement(p); if (!el) await sleep(250); }
     if (!el) return J({ ok: false, err: "field not found" });
     await bringIntoView(el);
@@ -2127,6 +2152,7 @@
       if (p.multiIndex != null && tag !== "select" && !isRadioEl(el) && !checkLike(el)) {
         var mh = null; try { mh = el.closest('.select2-container,[class*="multiselect" i],[class*="multi-select" i],[role=combobox],[aria-haspopup],[aria-multiselectable]'); } catch (_) {}
         mh = mh || el;
+        g.__ddgMultiHost = { key: mkey, el: mh };
         await ensureEnabled(mh);
         return J(await chooseCustom(mh, p));
       }

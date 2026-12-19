@@ -2039,7 +2039,13 @@ object AutomationEngine {
                 buttonLabel = if (canonicalType == "choice") chosenNow else sanitizeString(obj.optString("buttonLabel"), 100),
                 verified = stepKind != StepKind.Field || canonicalType.isNotBlank(),
                 // a verification code only exists after the form was submitted: it is asked for during the run
-                customValue = if (stepKind == StepKind.Field && canonicalType == "otp") ASK_ME else "",
+                customValue = when {
+                    stepKind == StepKind.Field && canonicalType == "otp" -> ASK_ME
+                    // a tick box the recording LEFT UNTICKED (it was ticked and got unticked): the replay unticks it too
+                    stepKind == StepKind.Field && VaultRepository.splitOrdinal(canonicalType.lowercase()).first.endsWith("checkbox") &&
+                        obj.has("ticked") && !obj.optBoolean("ticked", true) -> "false"
+                    else -> ""
+                },
             )
             // A radio group is ONE decision: tapping Male, then Female, then Other replaces the step instead of adding three.
             if (obj.optString("domType").equals("radio", true) && name.isNotBlank()) {

@@ -19,7 +19,7 @@ import kotlin.math.abs
  */
 class TabSwipeController(
     private val bar: View,
-    private val content: View?,
+    private val content: () -> View?,
     private val tabs: () -> List<TabItem>,
     private val activeTabId: () -> String?,
     private val select: (TabItem) -> Unit,
@@ -122,10 +122,12 @@ class TabSwipeController(
             select(target)
             // the new tab's bar comes in from the side the swipe was heading to; the page behind it eases in the same way
             bar.translationX = -out; bar.alpha = 0f
-            content?.let { it.translationX = -out * 0.25f; it.alpha = 0.6f }
+            // the page (or the home page) of the tab that is now showing: read after the switch, it can be either
+            val page = content()
+            page?.let { it.translationX = -out * 0.25f; it.alpha = 0.6f }
             bar.animate().translationX(0f).alpha(1f).setDuration(200).setInterpolator(DecelerateInterpolator())
                 .withEndAction { animating = false }.start()
-            content?.animate()?.translationX(0f)?.alpha(1f)?.setDuration(200)?.setInterpolator(DecelerateInterpolator())?.start()
+            page?.animate()?.translationX(0f)?.alpha(1f)?.setDuration(200)?.setInterpolator(DecelerateInterpolator())?.start()
         }.start()
     }
 }

@@ -403,7 +403,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   // A tap on one value of a long list of DATA (8 or more rows that are countries, dial codes or currencies, none of them a link to another
   // page, none holding a field): a value of a list, never a step of its own - even when the session that opened the list was lost
   // (a page that reloaded, a list that came very late). Returns the rows, or null.
-  function dataListRow(el, linksOk) {
+  function dataListRow(el, afterPicker) {
     try {
       for (let q = el, d = 0; q && d < 8 && q !== document.body && q !== document.documentElement; d++, q = q.parentElement) {
         const par = q.parentElement; if (!par) break;
@@ -416,11 +416,14 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
         let n = Math.max(sibs.length, 0);
         try { const cnt = Array.prototype.filter.call(par.children, function (c) { return c.tagName === q.tagName; }).length; if (cnt > n) n = cnt; } catch (_) {}
         if (n < 8) continue;
+        // A country / code / currency / state picker was tapped a moment ago in this tab: what follows is THAT control's list (NerdWallet
+        // opens it as a page of its own, Zomato inside the login frame), whatever the rows look like to a classifier, and whether the
+        // rows are buttons, links or plain boxes. Without that, only a list that reads as countries / codes / currencies counts, and
+        // rows that are links are the menu of a site.
+        if (afterPicker) return sibs;
         const t = listType(sibs);
         if (t !== "country" && t !== "countryCode" && t !== "currency") continue;
-        // rows that are links are the menu of a site, unless a country / code control was tapped a moment ago: then this page IS that
-        // control's list (NerdWallet opens it as a page of its own) and its rows are values
-        if (!linksOk && sibs.filter(isRealLink).length / sibs.length >= 0.5) return null;
+        if (sibs.filter(isRealLink).length / sibs.length >= 0.5) return null;
         return sibs;
       }
     } catch (_) {}

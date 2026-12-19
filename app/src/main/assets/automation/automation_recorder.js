@@ -176,10 +176,11 @@
   // v38: a list that opens as a PAGE of its own is a new document: the recorder there knows nothing of the tap that opened it. The tab
   // remembers that a picker was tapped (sessionStorage: same tab, same site), so the rows of that page are values, not links to follow.
   function pickerTappedRecently() {
-    try { const o = JSON.parse(sessionStorage.getItem("__ddgPick") || "null"); return !!o && Date.now() - o.t < 120000 && o.o === location.origin; } catch (_) { return false; }
+    try { const o = JSON.parse(sessionStorage.getItem("__ddgPick") || "null"); return !!o && Date.now() - o.t < 90000; } catch (_) { return false; }
   }
+  function clearPickerTap() { try { sessionStorage.removeItem("__ddgPick"); } catch (_) {} }
   function startSession(el, meta, opts) {
-    try { sessionStorage.setItem("__ddgPick", JSON.stringify({ t: Date.now(), o: location.origin })); } catch (_) {}
+    try { if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) sessionStorage.setItem("__ddgPick", JSON.stringify({ t: Date.now() })); } catch (_) {}
     if (SESSION) SESSION.end("another control tapped");
     opts = opts || {};
     const host = DD.controlOf(el);
@@ -1543,7 +1544,11 @@
       }
 
       // a value of a long list of countries / codes / currencies whose session is gone: not a step
-      if (!SESSION && path[0] && DD.dataListRow && DD.dataListRow(path[0], pickerTappedRecently())) { ignore("IGNORED (" + src + "): a value of a long list of countries / codes / currencies", path[0]); return; }
+      if (!SESSION && path[0] && DD.dataListRow) {
+        const afterPicker = pickerTappedRecently();
+        if (DD.dataListRow(path[0], afterPicker)) { if (afterPicker) clearPickerTap(); ignore("IGNORED (" + src + "): a value of a long list of countries / codes / currencies", path[0]); return; }
+        if (afterPicker) clearPickerTap();   // the next tap was not a row of that list: the picker is done
+      }
 
       let wheel = null;
       try { wheel = wheelDetect(path, e); } catch (_) {}
@@ -1781,6 +1786,15 @@
         buttonLabel: kind === "ClickNext" ? (shortCaption(label, path[0]) || "Button") : "",
         verified: true,
       };
+      // v39: the state the box is left in. A box that was already ticked and got UNticked while recording must be unticked when it
+      // replays (the step used to tick it whatever the recording did).
+      try {
+        const bx = actual && (actual.tagName === "INPUT" ? actual : (actual.querySelector && actual.querySelector("input[type=checkbox]")));
+        if (bx && bx.type === "checkbox") payload.ticked = (src === "click") ? !!bx.checked : !bx.checked;
+        else if (actual && /^(checkbox|switch)$/i.test(actual.getAttribute && actual.getAttribute("role") || "")) {
+          const on = actual.getAttribute("aria-checked") === "true"; payload.ticked = (src === "click") ? on : !on;
+        }
+      } catch (_) {}
       // v38: is this a SECOND, different control next to a dropdown recorded earlier (two "Select Country" boxes)? The engine drops a tap
       // that "looks like the same dropdown" by label / type / time; for a control that is another element on the page it must not.
       try {

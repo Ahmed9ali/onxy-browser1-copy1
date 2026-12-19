@@ -250,15 +250,8 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             ) {
                 ptrDisarmedForGesture = true
             }
-        } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-            ptrIsInTouchMove = false
-            ptrGestureStartedAtTop = false
-            ptrDisarmedForGesture = false
-            binding.swipeRefreshLayout.isEnabled = preferences.isPullToRefreshEnabled && (wv?.isDevToolsExpanded != true) && binding.homeLayout.root.visibility != View.VISIBLE
-            // after the layout's own release animation (about 0.3 s) and after it decided about a refresh: a circle still showing is stuck
-            binding.swipeRefreshLayout.removeCallbacks(ptrSpinnerReset)
-            binding.swipeRefreshLayout.postDelayed(ptrSpinnerReset, 550L)
         }
+        val gestureEnded = ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL
         // swipe sideways on the address bar = previous / next tab (the controller takes a gesture over only once it is clearly horizontal)
         when (tabSwipeController?.onTouch(ev)) {
             TabSwipeController.Result.STARTED -> {
@@ -267,10 +260,42 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
                 cancel.recycle()
                 return true
             }
-            TabSwipeController.Result.CONSUMED -> return true
+            TabSwipeController.Result.CONSUMED -> { if (gestureEnded) endPtrGesture(wv); return true }
             else -> {}
         }
-        return super.dispatchTouchEvent(ev)
+        val handled = super.dispatchTouchEvent(ev)
+        // The pull-to-refresh state is cleared only AFTER the layout has seen the release: its release (snap back / start refreshing)
+        // runs only while its child-scroll callback still says "pull allowed", and that callback reads these flags. Clearing them first
+        // made the layout ignore the lift and leave the half-pulled circle on the page.
+        if (gestureEnded) endPtrGesture(wv)
+        return handled
+    }
+
+    /**
+     * The tabs in the order the tab switcher shows them: one mixed list where a group sits where its first tab sits and its tabs stay
+     * together. A swipe on the address bar moves to the neighbour in THIS order, not to the neighbour in storage order (which can be
+     * a tab of another group, or a far tab that only sits next to it in the list).
+     */
+    private fun tabSwipeOrder(): List<TabItem> {
+        val list = if (tabManager.activeTab.value?.isIncognito == true) tabManager.incognitoTabs.value else tabManager.normalTabs.value
+        val seen = HashSet<String>()
+        val out = ArrayList<TabItem>(list.size)
+        for (t in list) {
+            val gid = t.groupId
+            if (gid == null) out.add(t)
+            else if (seen.add(gid)) out.addAll(list.filter { it.groupId == gid })
+        }
+        return out
+    }
+
+    private fun endPtrGesture(wv: BrowserWebView?) {
+        ptrIsInTouchMove = false
+        ptrGestureStartedAtTop = false
+        ptrDisarmedForGesture = false
+        binding.swipeRefreshLayout.isEnabled = preferences.isPullToRefreshEnabled && (wv?.isDevToolsExpanded != true) && binding.homeLayout.root.visibility != View.VISIBLE
+        // safety net: a circle still showing after the layout's own release animation (about 0.3 s) is stuck
+        binding.swipeRefreshLayout.removeCallbacks(ptrSpinnerReset)
+        binding.swipeRefreshLayout.postDelayed(ptrSpinnerReset, 650L)
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -689,8 +714,8 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
         // needs the inflated layout (binding) and tabManager: built here, never earlier in onCreate
         tabSwipeController = TabSwipeController(
             bar = binding.topBarBox,
-            content = binding.swipeRefreshLayout,
-            tabs = { if (tabManager.activeTab.value?.isIncognito == true) tabManager.incognitoTabs.value else tabManager.normalTabs.value },
+            content = { if (binding.homeLayout.root.visibility == View.VISIBLE) binding.homeLayout.root else binding.swipeRefreshLayout },
+            tabs = { tabSwipeOrder() },
             activeTabId = { tabManager.activeTab.value?.id },
             select = { tabManager.switchToTab(it) },
             blocked = { (::searchController.isInitialized && searchController.isSearchMode) || binding.etUrl.hasFocus() }
@@ -2520,19 +2545,14 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
     }
 
     fun updateMenuUpdateBadge() {
-        val hasUpdate = AppUpdateManager.getCachedUpdate(this) != null
-        val vis = if (hasUpdate) View.VISIBLE else View.GONE
+        // no "update available" badge: the app is not updated from inside itself
+        val vis = View.GONE
         binding.badgeMenuUpdate.visibility = vis
         binding.badgeBottomMenuUpdate.visibility = vis
     }
 
     private fun setupAppUpdateChecker() {
         updateMenuUpdateBadge()
-
-        val cachedUpdate = AppUpdateManager.getCachedUpdate(this)
-        if (cachedUpdate != null && cachedUpdate.tagName != preferences.updates.dismissedUpdateTag) {
-            showUpdateAvailableSnackbar(cachedUpdate)
-        }
 
         lifecycleScope.launch {
             delay(2500)
@@ -2548,19 +2568,6 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
         val now = System.currentTimeMillis()
         if (now - lastForegroundUpdateCheck < 10 * 60_000L) return
         lastForegroundUpdateCheck = now
-
-        val newUpdate = AppUpdateManager.checkSilentlyIfDue(this)
-        withContext(Dispatchers.Main) {
-            if (isFinishing || isDestroyed) return@withContext
-            updateMenuUpdateBadge()
-            if (newUpdate != null &&
-                newUpdate.tagName != preferences.updates.dismissedUpdateTag &&
-                newUpdate.tagName != lastPromptedUpdateTag
-            ) {
-                lastPromptedUpdateTag = newUpdate.tagName
-                showUpdateAvailableSnackbar(newUpdate)
-            }
-        }
 
         // Catch up on filter/userscript updates that background work may have deferred
         com.onyx.browser.update.UpdateScheduler.runDueTasks(
