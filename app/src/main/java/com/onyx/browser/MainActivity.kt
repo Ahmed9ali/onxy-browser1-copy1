@@ -3405,7 +3405,7 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             currentTab
         } else {
             // Create a new normal tab for the incoming link so existing tabs remain intact
-            val newTab = tabManager.createNewTab(url = targetUrl, isIncognito = false, parentId = currentTab?.id)
+            val newTab = tabManager.createNewTab(url = targetUrl, isIncognito = false, parentId = null)   // a link from another app is nobody's child: it must not land in the group of the tab last visited
             displayTab(newTab)
             newTab
         }

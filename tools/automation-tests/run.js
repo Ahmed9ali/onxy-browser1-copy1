@@ -567,4 +567,21 @@ test("ourbit: the tap that opens a collapsed section is recorded as a click, bef
   await fin(p, sim, ["email", "click", /./]);
 });
 
+// ---- round 5
+test("ourbit: a collapsed section whose box sits in the same wrapper as its header: the header tap is recorded", async ({ open, sim }) => {
+  const p = await open("collapsible2.html");
+  await p.tap("#em"); await p.page.keyboard.type("a@b.co"); await p.wait(400);
+  await p.tap("#hd"); await p.wait(900);
+  await p.page.keyboard.type("ABC123"); await p.wait(500);
+  await fin(p, sim, ["email", "click", /./]);
+});
+
+test("one-row country code picker: the pick adds no step of its own", async ({ open, sim }) => {
+  const p = await open("onerowcode.html");
+  await p.tap("#cc"); await p.wait(500);
+  await p.tap("#za"); await p.wait(600);
+  await p.tap("#ph"); await p.page.keyboard.type("5551234"); await p.wait(500);
+  await fin(p, sim, [/./, "phone"]);
+});
+
 run(T, process.argv[2]);

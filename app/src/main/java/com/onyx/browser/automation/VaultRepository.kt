@@ -373,10 +373,11 @@ object VaultRepository {
             // A group named like a field of the script ("referral code" for the "referralcode" box) holds THAT field's values, whatever
             // type the single-value guesser gave each line when the group was made ("AB12CD" can look like text, a username, a code...).
             val groupKey = slotKey(name)
-            val groupIsField = needs.containsKey(groupKey) && groupKey !in setOf("text", "email", "phone", "password", "dob", "choice") &&
-                indexedUnused.none { effectiveType(it.second, group.name) == groupKey }
+            val fieldKey = needs.keys.firstOrNull { it == groupKey } ?: similarKey(groupKey, needs.keys)
+            val groupIsField = fieldKey != null && fieldKey !in setOf("text", "email", "phone", "password", "dob", "choice") &&
+                indexedUnused.none { effectiveType(it.second, group.name) == fieldKey }
             if (groupIsField) {
-                byType[groupKey] = indexedUnused.toMutableList()
+                byType[fieldKey!!] = indexedUnused.toMutableList()
             } else for (pair in indexedUnused) {
                 val key = effectiveType(pair.second, group.name)
                 byType.getOrPut(key) { mutableListOf() }.add(pair)
@@ -496,6 +497,23 @@ object VaultRepository {
     }
 
     /** Key of a data pool: the base type, plus the ordinal from the 2nd field of that type on ("dob", "dob2", "dob3"). */
+    /** A name typed with a slip ("refferalcode" for "referralcode"): the one key of [keys] within a letter or two of [a], else null. */
+    fun similarKey(a: String, keys: Collection<String>): String? {
+        if (a.length < 6) return null
+        val hits = keys.filter { k -> k.length >= 6 && k != a && editDistance(a, k) <= (if (a.length >= 10) 2 else 1) }
+        return hits.singleOrNull()
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1); cur[0] = i
+            for (j in 1..b.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            prev = cur
+        }
+        return prev[b.length]
+    }
+
     fun slotKey(raw: String): String {
         val (b, o) = splitOrdinal(raw)
         return if (o > 1) b + o else b

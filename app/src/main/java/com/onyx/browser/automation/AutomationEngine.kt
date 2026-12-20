@@ -365,7 +365,22 @@ object AutomationEngine {
         hudMode = HudMode.ScriptList
     }
 
-    fun openRunSetup(script: AutomationScript) {
+    /**
+     * A script saved with no data groups gets the ones its fields need picked and SAVED, so it runs right after it is made,
+     * without opening it and pressing Save (the script screen only ticked them on screen).
+     */
+    private fun withSuggestedGroups(script: AutomationScript, context: Context?): AutomationScript {
+        if (script.groupNames.isNotEmpty() || !scriptNeedsData(script)) return script
+        return try {
+            if (context != null) VaultRepository.init(context)
+            val picked = DataGroupSuggester.suggest(script.steps, VaultRepository.getRecurringGroups())
+            if (picked.isEmpty()) script
+            else script.copy(groupNames = picked.toList()).also { AutomationScriptRepository.saveScript(it) }
+        } catch (e: Exception) { script }
+    }
+
+    fun openRunSetup(script0: AutomationScript) {
+        val script = withSuggestedGroups(script0, null)
         hudSelectedScript = script
         hudSelectedGroups = script.groupNames
         hudSelectedDefaultGroup = script.defaultGroupName
@@ -377,7 +392,8 @@ object AutomationEngine {
     fun updateRunDefaultGroup(group: String) { hudSelectedDefaultGroup = group }
     fun updateRunRepeat(count: Int) { hudRunRepeatCount = count.coerceIn(1, 999) }
 
-    fun launchScriptFromList(script: AutomationScript, context: Context, repeatCount: Int = 1) {
+    fun launchScriptFromList(script0: AutomationScript, context: Context, repeatCount: Int = 1) {
+        val script = withSuggestedGroups(script0, context)
         Log.d(TAG, "launchScriptFromList: ${script.name}, groups=${script.groupNames}")
         if (script.groupNames.isEmpty() && scriptNeedsData(script)) {
             Toast.makeText(context, "Script has no data assigned. Edit script first.", Toast.LENGTH_LONG).show()

@@ -24,6 +24,7 @@ object DataGroupSuggester {
         val base = VaultRepository.splitOrdinal(key).first
         val gk = VaultRepository.slotKey(group.name)
         if (gk == key || VaultRepository.splitOrdinal(group.name).first == base && VaultRepository.splitOrdinal(group.name).second <= 1 && key == base) return true
+        if (VaultRepository.similarKey(gk, listOf(key)) != null) return true
         val loose = group.name.lowercase().replace(Regex("[^a-z]"), "")
         if (base.length >= 4 && (loose == base + "s" || loose == base)) return true
         return group.entries.any { VaultRepository.slotKey(VaultRepository.effectiveType(it, group.name)) == key }

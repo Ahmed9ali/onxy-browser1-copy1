@@ -231,8 +231,12 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   }
   const COUNTRY_NAMES_SET = COUNTRY_NAMES;
   // what a list is made of: dial codes ("+355"), country names, currency codes
+  const DIAL_ROW_ONE = /^[\p{L}][\p{L}\p{M} .,'\u2019()\/&-]{1,60}?\s*[(\[]?\s*\+\s?\d{1,4}\s*[)\]]?$/u;
   function listType(rows) {
-    if (rows.length < 3) return "";
+    if (rows.length < 3) {
+      // one or two rows: only an unmistakable "<country> +<code>" row counts
+      return rows.length >= 1 && rows.every(function (r) { return DIAL_ROW_ONE.test(rowText(r)); }) ? "countryCode" : "";
+    }
     let dial = 0, names = 0, cur = 0;
     rows.forEach(function (r) {
       const t = rowText(r);
@@ -264,7 +268,10 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (!floating) return why("not a floating layer");
       if (!ctx.page && !real && textFields(root).length >= 2) return why("a form view (several text fields), not a list");
       const rows = rowsOf(root, host);
-      if (rows.length < 2) return why("fewer than 2 rows (" + rows.length + ")");
+      // a country-code picker that offers ONE country (+27 only) is still a list of values: one row is accepted when the opener is a
+      // picker and the row itself reads as a country / dial code
+      const lone = rows.length === 1 && !!ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType)) && PICKER_TYPES.test(listType(rows) || "");
+      if (rows.length < 2 && !lone) return why("fewer than 2 rows (" + rows.length + ")");
       if (rows.length === 2 && !(ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType)))) return why("2 rows but the opener is not a drop-down");
       if (rows.length === 2 && rows.every(function (r) { return r.tagName === "BUTTON"; })) return why("2 buttons (a dialog)");
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return why("menu items");
@@ -296,7 +303,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     // a blank row (the empty first <option> of a select2) is never a value: 10 countries + a blank row are still a list of 10
     // (info.count already leaves blank rows out)
     const n = Math.max(info.rows.length - blank, info.count || 0) - named;
-    if (n < 2) return false;
+    if (n < 2 && !(n === 1 && info.rows.length === 1 && PICKER_TYPES.test(String(info.type || "")))) return false;
     try {
       const r0 = info.rows[0], set = r0 && r0.getAttribute && parseInt(r0.getAttribute("aria-setsize") || "0", 10);
       if (set && set > n) return false;

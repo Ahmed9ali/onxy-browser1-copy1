@@ -187,6 +187,22 @@
     try { const o = JSON.parse(sessionStorage.getItem("__ddgPick") || "null"); return !!o && Date.now() - o.t < 90000; } catch (_) { return false; }
   }
   function clearPickerTap() { PICKTAP = 0; try { sessionStorage.removeItem("__ddgPick"); } catch (_) {} }
+  // v41: a tap on "Algeria +213" / "American Samoa +1684": a ROW of a country / dial-code list. Judged by the text of the tapped element and of
+  // the boxes around it (the name and the code are often two spans of one row), so it works however the page builds its rows.
+  const DIAL_ROW_RX = /^[\p{L}][\p{L}\p{M} .,'\u2019()\/&-]{0,60}?\s*[(\[]?\s*\+\s?\d{1,4}\s*[)\]]?$/u;
+  function tapIsDialRow(path) {
+    try {
+      for (let i = 0; i < path.length && i < 7; i++) {
+        const n = path[i]; if (!n || n.nodeType !== 1) continue;
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName)) return false;
+        const t = (n.innerText || n.textContent || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim();
+        if (t.length > 70) break;
+        if (DIAL_ROW_RX.test(t)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+  let FRAMEPICK = null;   // top document: the last country / code picker captured from a child frame {fh, t}
   function startSession(el, meta, opts) {
     if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) markPickerTap();
     if (SESSION) SESSION.end("another control tapped");
@@ -1445,7 +1461,7 @@
         let w = actual;
         for (let d = 0; w && d < 3 && w !== document.body; d++, w = w.parentElement) {
           const ins = w.querySelectorAll("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']),textarea");
-          const vis = Array.prototype.filter.call(ins, function (x) { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+          const vis = Array.prototype.filter.call(ins, function (x) { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0 && inputOnScreen(x); });
           if (vis.length === 1 && w.querySelectorAll("button,a,select,[role='button']").length === 0) { actual = vis[0]; break; }
           if (vis.length > 1) break;
         }
@@ -1536,6 +1552,27 @@
       sendToBridge(pl, tp.el);
     } catch (_) {}
   }
+  // inputs on screen when the last tap landed: a box that was NOT among them and takes focus within 3 s was opened by that tap
+  let tapSnap = null;
+  function snapInputs() {
+    try {
+      const vis = new WeakSet(), all = document.querySelectorAll("input,textarea");
+      for (let i = 0; i < all.length && i < 400; i++) { if (inputOnScreen(all[i])) vis.add(all[i]); }
+      tapSnap = { t: Date.now(), vis: vis };
+    } catch (_) {}
+  }
+  function inputOnScreen(inp) {
+    try {
+      const r = inp.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const cs = getComputedStyle(inp);
+      if (cs.visibility === "hidden" || cs.display === "none") return false;
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;   // off screen but laid out: a real box
+      const top = document.elementFromPoint(x, y);
+      return !top || top === inp || inp.contains(top);
+    } catch (_) { return true; }
+  }
   function processEvent(e, src) {
     try {
       if (!S.active) return;
@@ -1554,6 +1591,7 @@
         if (path[i].hasAttribute && path[i].hasAttribute("data-automation-hud")) { S.ignored++; log("IGNORED (" + src + "): HUD tap"); return; }
       }
 
+      if (src !== "focusin") snapInputs();
       // v30: a focus that the page moved by itself (tapping the "+91" picker focuses the phone box) is not a tap on that box
       if (src === "focusin") {
         const ft = e.target;
@@ -1562,6 +1600,8 @@
           const r = ft.getBoundingClientRect();
           inside = lastTap.x >= r.left - 8 && lastTap.x <= r.right + 8 && lastTap.y >= r.top - 8 && lastTap.y <= r.bottom + 8;
         }
+        // v42: the section a tap just opened focuses its own box: that box is the next step (the opener click is recorded before it)
+        if (!inside && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
         if (!inside) { S.ignored++; log("IGNORED (focusin): focus not caused by a tap on it"); return; }
       }
 
@@ -1590,6 +1630,9 @@
           if (who2 === "popup") { const r2 = SESSION.tap(path); ignore("IGNORED (" + src + "): " + (r2.row ? "a value of the dropdown list" : "inside the dropdown list"), path[0]); return; }
         }
       }
+
+      // v41: a picker was tapped a moment ago in this document and this tap is on a "<country> +<code>" row: a value of its list, not a step
+      if (!SESSION && src !== "focusin" && pickerTappedRecently() && tapIsDialRow(path)) { ignore("IGNORED (" + src + "): a row of the country / code list opened by the picker just tapped", path[0]); return; }
 
       // a value of a long list of countries / codes / currencies whose session is gone: not a step
       if (!SESSION && path[0] && DD.dataListRow) {
@@ -1634,6 +1677,9 @@
             for (let d = 0; w && d < 4 && w !== document.body; d++, w = w.parentElement) {
               const ins = w.querySelectorAll("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']),textarea");
               if (ins.length === 1) {
+                // v42: the one input inside is NOT on screen (a collapsed section: "Referral Code (Optional) v"): this tap OPENS it, it is
+                // not a tap on the box. Leave the tap as it is (a click on the header); the box is recorded when it takes focus.
+                if (!inputOnScreen(ins[0])) break;
                 const wr = w.getBoundingClientRect();
                 if (wr.height <= 160 && at.length <= 40 && (ins[0].contains(actual) || w.contains(actual))) {
                   const nb = w.querySelectorAll("button,a,[role='button'],select").length;
@@ -1941,6 +1987,14 @@
         };
         if (!S.active) { reply(false, "recorder not active"); return; }
         if (S.isPaused) { reply(false, "recording is paused"); return; }
+        // v41: a child frame (Zomato's login frame) reported a ROW of the country / code list it just opened as a new step: drop it
+        try {
+          const lk = String(pl.looksLike || "").toLowerCase(), isPick = /^(countrycode|country|currency|state|city)$/.test(lk);
+          const segs = String(pl.contextLabel || "").split(" | ");
+          const rowLike = segs.slice(0, 4).some(function (s) { return DIAL_ROW_RX.test(s.replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim()); });
+          if ((pl.kind === "Field" || pl.kind === "ClickNext") && !pl.wheel && FRAMEPICK && FRAMEPICK.fh === (pl.frameHost || "") && Date.now() - FRAMEPICK.t < 60000 && rowLike) { reply(false, "same dropdown: a value of its list"); return; }
+          if (pl.kind === "Field" && !pl.wheel && isPick) FRAMEPICK = { fh: pl.frameHost || "", t: Date.now() };
+        } catch (_) {}
         pl.seq = ++S.seq;
         S.pending.set(pl.seq, { src: src, localId: localId, label: pl.displayLabel || pl.tag || "" });
         if (S.pending.size > 30) S.pending.delete(S.pending.keys().next().value);

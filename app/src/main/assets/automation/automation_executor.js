@@ -1685,6 +1685,9 @@
   // date, write it and fire input/change: no dragging at all. The wheel's own read-out must confirm it, else it is put back.
   async function trySetHiddenDate(col, p, dp) {
     try {
+      // Writing the hidden input on some wheels only moves the page's date text, not the drawn wheel (the header flickers and ends
+      // wrong). One failed write switches the shortcut off for the page; Huawei ID is known to behave this way from the start.
+      if (g.__ddgHiddenDead || /(^|\.)huawei\.com$/i.test(location.hostname)) return false;
       var want = parseDate(p.wanted); if (!want) return false;
       var cy = headerPart(col, "y"), cm = headerPart(col, "m"), cd = headerPart(col, "d");
       if (cy === null || cm === null || cd === null || cm === cd) return false;
@@ -1704,7 +1707,12 @@
           var w = inp.ownerDocument.defaultView, d = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value");
           if (!d || !d.set) continue;
           d.set.call(inp, nv); dispatch(inp, "input"); dispatch(inp, "change");
-          await sleep(350);
+          for (var pw = 0; pw < 6; pw++) {
+            await sleep(200);
+            var wsx = wheelState(col, dp.kind), hx = headerPart(col, dp.kind);
+            if (wsx.center && wsx.marked && wsx.center.n === dp.n) break;
+            if (hx === dp.n && !wsx.center) break;
+          }
           // The wheel itself must show the new value. The text above it is made from the same input just written, so it agrees with
           // that write whatever the wheel does; a wheel left showing the old value while the page's date has changed is out of sync
           // with it, and every later drag on it fights the page.
@@ -1712,6 +1720,7 @@
           var shown = (ws.center && ws.marked) ? ws.center.n : h;
           if (shown === dp.n) return true;
           d.set.call(inp, v); dispatch(inp, "input"); dispatch(inp, "change");   // did not move the wheel: put it back
+          g.__ddgHiddenDead = true;
         }
       }
     } catch (_) {}

@@ -92,3 +92,10 @@ Single source of truth for Onyx Browser capabilities and status.
 ## 8. Roadmap
 
 - `[-]` **WebGL Shader Compatibility**: Ongoing polyfills for complex WebGL shaders on older mobile GPUs.
+
+## Round 5 notes
+- Recorder v42: rows of a country / dial-code list tapped inside a child frame (Zomato login) are dropped at the top page, including button-style rows; a collapsed section's header tap is recorded as a click and the box it opens is recorded when it takes focus.
+- A country-code picker offering one country is a choice, not a field.
+- Wheel pickers: the hidden-input date shortcut is skipped on Huawei and switched off after one failed write.
+- Data groups: a group named with a small typo of a script field ("referral code" vs "refferal code") serves that field; groups auto-picked for a script are saved when it is run, not only when Save is pressed.
+- Tabs: links opened from other apps no longer join the group of the tab last visited; single tabs reorder in the tab switcher (smaller merge zone).
