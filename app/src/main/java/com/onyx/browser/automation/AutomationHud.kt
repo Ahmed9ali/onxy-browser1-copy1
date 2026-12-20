@@ -358,6 +358,7 @@ private fun HudScriptEditPanel() {
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RecordingChip("+ Wait") { waitInput = "2"; showWaitDialog = true }
+            RecordingChip("+ Refresh") { AutomationEngine.addStepToEditingScript(RecordedStep(sequenceIndex = 0, kind = StepKind.RefreshPage, displayLabel = "Refresh Page")) }
             RecordingChip("+ Delete") { showDeleteDialog = true }
             RecordingChip("+ CAPTCHA") { AutomationEngine.addStepToEditingScript(RecordedStep(sequenceIndex = 0, kind = StepKind.CaptchaWait, displayLabel = "Wait CAPTCHA")) }
             RecordingChip("+ Custom") { customSelector = ""; customValue = ""; showCustomDialog = true }

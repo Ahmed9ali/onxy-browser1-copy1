@@ -1051,12 +1051,11 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
                 .getInsets(WindowInsetsCompat.Type.statusBars()).top
         } ?: (24 * density).toInt()
 
-        val startOffset = if (preferences.isAddressBarAtBottom) {
-            statusBarHeight + (8 * density).toInt()
-        } else {
-            (if (topBarHeight > 0) topBarHeight else (56 * density).toInt()) + (8 * density).toInt()
-        }
-        val endOffset = startOffset + (56 * density).toInt()
+        // The circle slides OUT from the top edge of the page, like Brave's: it starts fully above the layout (clipped, so hidden under the
+        // address bar) and travels down as the finger pulls. (The offsets are measured from the layout's own top, which is the bottom of the
+        // address bar when the bar is on top: adding the bar's height again made the circle pop up in the middle of the page.)
+        val startOffset = -(44 * density).toInt()
+        val endOffset = (if (preferences.isAddressBarAtBottom) statusBarHeight else 0) + (64 * density).toInt()
 
         binding.swipeRefreshLayout.setProgressViewOffset(false, startOffset, endOffset)
     }

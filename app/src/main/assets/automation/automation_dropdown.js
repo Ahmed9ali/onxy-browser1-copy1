@@ -403,8 +403,35 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   // A tap on one value of a long list of DATA (8 or more rows that are countries, dial codes or currencies, none of them a link to another
   // page, none holding a field): a value of a list, never a step of its own - even when the session that opened the list was lost
   // (a page that reloaded, a list that came very late). Returns the rows, or null.
+  // A row that is "<country> +<dial code>" (Zomato: "Algeria  +213", NerdWallet: "Andorra (+376)") with at least four more like it that
+  // look the same (same tag and classes) somewhere around it. Judged by the text and the look of the rows only, so a list that is built
+  // in a different shape (rows wrapped in boxes, a virtual list that draws six rows at a time, links, buttons) is still recognised.
+  const DIAL_ROW = /^[\p{L}][\p{L}\p{M} .,'\u2019()\/&-]{0,60}?\s*[(\[]?\s*\+\s?\d{1,4}\s*[)\]]?$/u;
+  function sigOf(n) { try { return n.tagName + "|" + (n.className && n.className.baseVal != null ? n.className.baseVal : n.className); } catch (_) { return ""; } }
+  function dialRowOf(el) {
+    try {
+      let q = el, row = null;
+      for (let d = 0; q && d < 6 && q !== document.body && q !== document.documentElement; d++, q = q.parentElement) {
+        const t = rowText(q);
+        if (t.length > 70) break;
+        if (DIAL_ROW.test(t)) row = q; else if (row) break;
+      }
+      if (!row) return null;
+      const sig = sigOf(row);
+      for (let a = row.parentElement, d = 0; a && d < 6 && a !== document.documentElement; a = a.parentElement, d++) {
+        const cand = a.querySelectorAll(row.tagName);
+        let n = 0;
+        for (let i = 0; i < cand.length && i < 500; i++) {
+          if (sigOf(cand[i]) !== sig) continue;
+          if (DIAL_ROW.test(rowText(cand[i])) && ++n >= 5) return [row];
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
   function dataListRow(el, afterPicker) {
     try {
+      const dr = dialRowOf(el); if (dr) return dr;
       for (let q = el, d = 0; q && d < 8 && q !== document.body && q !== document.documentElement; d++, q = q.parentElement) {
         const par = q.parentElement; if (!par) break;
         const sibs = Array.prototype.filter.call(par.children, function (c) {

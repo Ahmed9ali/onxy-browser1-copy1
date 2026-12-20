@@ -51,7 +51,14 @@ fun ScriptDetailScreen(
     }
 
     var scriptName by remember(scriptId) { mutableStateOf(originalScript.name) }
-    var selectedGroups by remember(scriptId) { mutableStateOf(originalScript.groupNames.toSet()) }
+    // a script that has no data groups yet gets the groups its fields need already ticked (one per pool)
+    var selectedGroups by remember(scriptId) {
+        mutableStateOf(
+            if (originalScript.groupNames.isNotEmpty()) originalScript.groupNames.toSet()
+            else DataGroupSuggester.suggest(originalScript.steps, VaultRepository.getRecurringGroups()),
+        )
+    }
+    var showOtherGroups by remember(scriptId) { mutableStateOf(false) }
     var selectedDefaultGroup by remember(scriptId) { mutableStateOf(originalScript.defaultGroupName) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
@@ -221,7 +228,12 @@ fun ScriptDetailScreen(
                 if (recurringGroups.isEmpty()) {
                     Text("No Recurring groups available.", color = Color.Red, fontSize = 13.sp)
                 } else {
-                    recurringGroups.forEach { group ->
+                    val relevantNames = remember(steps, recurringGroups) { DataGroupSuggester.relevant(steps, recurringGroups) }
+                    // the groups the script needs (and any that is ticked) stay in view; the rest sit in a collapsible section
+                    val inView = if (DataGroupSuggester.neededPools(steps).isEmpty()) recurringGroups
+                        else recurringGroups.filter { selectedGroups.contains(it.name) || it.name in relevantNames }
+                    val tucked = recurringGroups.filter { it !in inView }
+                    val groupRow: @Composable (VaultGroup) -> Unit = { group ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -248,6 +260,26 @@ fun ScriptDetailScreen(
                             )
                             Text(group.name, fontFamily = VarelaRound, fontSize = 14.sp)
                         }
+                    }
+                    inView.forEach { groupRow(it) }
+                    if (tucked.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showOtherGroups = !showOtherGroups }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Other data groups (${tucked.size})",
+                                color = AutomationTheme.colors.text.secondary,
+                                fontFamily = VarelaRound,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(if (showOtherGroups) "▴" else "▾", color = AutomationTheme.colors.text.secondary, fontSize = 16.sp)
+                        }
+                        if (showOtherGroups) tucked.forEach { groupRow(it) }
                     }
                 }
             }
@@ -636,6 +668,18 @@ fun ScriptDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             ActionCard(
+                                title = "Refresh Page",
+                                icon = "🔄",
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                steps = steps + RecordedStep(
+                                    sequenceIndex = steps.size + 1,
+                                    kind = StepKind.RefreshPage,
+                                    displayLabel = "Refresh Page",
+                                )
+                                showAddStepDialog = false
+                            }
+                            ActionCard(
                                 title = "Clear Site Data (new user)",
                                 icon = "🧹",
                                 modifier = Modifier.weight(1f),
@@ -904,6 +948,7 @@ private fun stepSubtitle(step: RecordedStep): String = when {
     step.isLoop -> "Type: Loop (repeats a block of steps)"
     step.kind == StepKind.Field && step.fieldType == "choice" ->
         if (step.dataKey.isNotBlank()) "Choice - from My Data: ${step.dataKey}" else "Choice - picks: ${step.buttonLabel.replace("\u2016", ", ").ifBlank { "(not set)" }}"
+    step.kind == StepKind.RefreshPage -> "Action: reload the page"
     else -> "Type: ${step.kind.name}"
 }
 

@@ -528,4 +528,43 @@ test("nerdwallet: the country-code list is a page of its own whose rows are LINK
   await fin(p, sim, ["countryCode", "phone"]);
 });
 
+// ---- round 4: Huawei-like year wheel (marks its row only after a real finger let it snap; the date text can run ahead of the picture)
+test("replay: year wheel that is left between rows by script touches ends with the wanted row ON the line and marked", async ({ open }) => {
+  const p = await open("huaweiwheel.html", { exec: true });
+  const cdp = await p.page.context().newCDPSession(p.page);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const par = { cssSelector: "#cy", xpath: "//*[@id='cy']", fieldType: "dobyear", wanted: "16/12/2001", tag: "div" };
+  let r = await p.exec("fill", par), n = 0;
+  for (let i = 0; i < 40 && !r.ok && r.stage === "wheel"; i++) {
+    n++;
+    if (r.native) await p.page.touchscreen.tap(r.native.x, r.native.y);
+    else if (r.swipe) { const s = r.swipe; await touch("touchStart", s.x, s.y); for (let k = 1; k <= 10; k++) { await touch("touchMove", s.x, s.y + (s.y2 - s.y) * k / 10); await p.wait(16); } await p.wait(150); await touch("touchEnd", s.x, s.y2); }
+    await p.wait(450);
+    r = await p.exec("fill", Object.assign({ skipOpen: true }, par));
+  }
+  await p.wait(400);
+  const st = await p.page.evaluate(() => { const a = document.querySelector("#cy .hwid-ts-active"), c = document.querySelector("#cy").getBoundingClientRect(); return { act: a ? a.textContent : null, cy: a ? a.getBoundingClientRect().top + 12 - c.top : null, hd: hd.textContent }; });
+  need(r.ok, "executor said " + JSON.stringify(r) + " after " + n + " drags " + JSON.stringify(st));
+  need(st.act === "2001" && Math.abs(st.cy - 60) <= 3 && /2001/.test(st.hd), "wheel ended " + JSON.stringify(st));
+  await p.close();
+});
+
+// ---- round 4: rows of "<country> +<dial code>" are recognised by their text and look, whatever shape the list is built in
+test("zomato / nerdwallet: a row of a list of country + dial code rows (six rows drawn, each a wrapped link) is never a step", async ({ open, sim }) => {
+  const p = await open("dialrows.html");
+  await p.tap(".rw:nth-child(3) p"); await p.wait(700);
+  await p.tap(".rw:nth-child(5) .l"); await p.wait(700);
+  await p.tap("#ph"); await p.page.keyboard.type("5551234"); await p.wait(500);
+  await fin(p, sim, ["phone"]);
+});
+
+// ---- round 4: a collapsed section ("Referral Code (Optional)") that has to be opened before its box can be filled
+test("ourbit: the tap that opens a collapsed section is recorded as a click, before the box inside it", async ({ open, sim }) => {
+  const p = await open("collapsible.html");
+  await p.tap("#em"); await p.page.keyboard.type("a@b.co"); await p.wait(400);
+  await p.tap("#tg span"); await p.wait(600);
+  await p.tap("#rc"); await p.page.keyboard.type("ABC123"); await p.wait(500);
+  await fin(p, sim, ["email", "click", /./]);
+});
+
 run(T, process.argv[2]);

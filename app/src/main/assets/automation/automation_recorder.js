@@ -175,12 +175,20 @@
   }
   // v38: a list that opens as a PAGE of its own is a new document: the recorder there knows nothing of the tap that opened it. The tab
   // remembers that a picker was tapped (sessionStorage: same tab, same site), so the rows of that page are values, not links to follow.
+  // v40: also kept in memory (a frame without storage access, e.g. a sandboxed login frame, throws on sessionStorage), and set when the
+  // picker's step is CAPTURED (a picker that is a submit button, like NerdWallet's, never starts a dropdown session).
+  let PICKTAP = 0;
+  function markPickerTap() {
+    PICKTAP = Date.now();
+    try { sessionStorage.setItem("__ddgPick", JSON.stringify({ t: PICKTAP })); } catch (_) {}
+  }
   function pickerTappedRecently() {
+    if (PICKTAP && Date.now() - PICKTAP < 90000) return true;
     try { const o = JSON.parse(sessionStorage.getItem("__ddgPick") || "null"); return !!o && Date.now() - o.t < 90000; } catch (_) { return false; }
   }
-  function clearPickerTap() { try { sessionStorage.removeItem("__ddgPick"); } catch (_) {} }
+  function clearPickerTap() { PICKTAP = 0; try { sessionStorage.removeItem("__ddgPick"); } catch (_) {} }
   function startSession(el, meta, opts) {
-    try { if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) sessionStorage.setItem("__ddgPick", JSON.stringify({ t: Date.now() })); } catch (_) {}
+    if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) markPickerTap();
     if (SESSION) SESSION.end("another control tapped");
     opts = opts || {};
     const host = DD.controlOf(el);
@@ -1488,6 +1496,46 @@
     } catch (_) {}
     return null;
   }
+  // v40: a tap that is not a control but may OPEN one ("Referral Code (Optional) v": a collapsed section). If the next box that gets recorded
+  // was not on screen when it was tapped, the tap is a step of its own (a click), recorded just before that box: the replay must open
+  // the section before it can fill what is inside.
+  let plainTap = null;
+  function rememberPlainTap(path, pt) {
+    try {
+      let el = null;
+      for (let q = path[0], d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) {
+        const t = (q.innerText || q.textContent || "").replace(/\s+/g, " ").trim();
+        if (t.length > 70) break;
+        if (q.hasAttribute("aria-expanded") || /^(summary|button)$/i.test(q.tagName) || q.getAttribute("role") === "button" || (t && getComputedStyle(q).cursor === "pointer")) { el = q; if (q.hasAttribute("aria-expanded")) break; }
+      }
+      if (!el) return;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text) return;
+      const vis = new WeakSet(), all = document.querySelectorAll("input,textarea,select");
+      for (let i = 0; i < all.length && i < 400; i++) { const r = all[i].getBoundingClientRect(); if (r.width > 0 && r.height > 0) vis.add(all[i]); }
+      plainTap = { el: el, t: Date.now(), text: text, vis: vis };
+    } catch (_) {}
+  }
+  function openerStepFor(field) {
+    try {
+      const tp = plainTap; plainTap = null;
+      if (!tp || Date.now() - tp.t > 30000 || !tp.el.isConnected || tp.vis.has(field) || !isTextField(field)) return;
+      const a = tp.el.getBoundingClientRect(), b = field.getBoundingClientRect();
+      if (Math.abs(b.top - a.bottom) > 600 && Math.abs(a.top - b.bottom) > 600) return;
+      const label = shortCaption(getLabel(tp.el) || tp.text, tp.el) || "Section";
+      const pl = {
+        fid: newFid(), kind: "ClickNext", tag: tp.el.tagName.toLowerCase(), domType: "", name: "", domId: tp.el.id || "", placeholder: "",
+        ariaLabel: tp.el.getAttribute("aria-label") || "", role: (tp.el.getAttribute("role") || "").toLowerCase(), autocomplete: "", contextLabel: tp.text.slice(0, 120),
+        cssSelector: getCssSelector(tp.el), xpath: getXPath(tp.el), looksLike: "", frameHost: IS_TOP ? "" : frameKey(), frameDepth: IS_TOP ? 0 : frameDepth(),
+        frameUrl: IS_TOP ? "" : String(location.href).slice(0, 200), displayLabel: label, wheel: false, chosen: "", buttonLabel: label, verified: true,
+      };
+      pl.seq = ++S.seq;
+      S.pending.set(pl.seq, { el: tp.el, label: label });
+      S.captured++;
+      log("CAPTURED (opener of a hidden box):", pl.tag, label);
+      sendToBridge(pl, tp.el);
+    } catch (_) {}
+  }
   function processEvent(e, src) {
     try {
       if (!S.active) return;
@@ -1598,7 +1646,7 @@
           }
         } catch (_) {}
       }
-      if (!actual) { ignore("IGNORED (" + src + "): no interactive target, tapped " + describe(path[0]), path[0]); return; }
+      if (!actual) { if (src !== "focusin") rememberPlainTap(path); ignore("IGNORED (" + src + "): no interactive target, tapped " + describe(path[0]), path[0]); return; }
       // Hidden / not-visible / grayed fields ARE recorded: the replay gives them a value and enables them. Only a plain
       // <input type=hidden> (no field a person could fill) and elements that are gone are skipped.
       if (!actual.isConnected || (actual.tagName === "INPUT" && (actual.type || "").toLowerCase() === "hidden")) { ignore("IGNORED (" + src + "): hidden input " + describe(actual), actual); return; }
@@ -1812,7 +1860,9 @@
       if (!wheel && S.lastCap && S.lastCap.el === actual && Date.now() - S.lastCap.t < 1500 && !FORGOTTEN.has(S.lastCap.fid)) { S.ignored++; log("IGNORED (" + src + "): same control just recorded"); return; }
       S.lastCap = { el: actual, t: Date.now(), fid: fidNow };
       S.captured++;
+      if (!wheel && /^(country|countrycode|currency|state|city)$/i.test(String(inferredType || ""))) markPickerTap();
       log("CAPTURED (" + src + "):", tag, payload.displayLabel);
+      if (!wheel && kind === "Field" && plainTap) openerStepFor(actual);
       payload.seq = ++S.seq;
       S.pending.set(payload.seq, { el: actual, label: payload.displayLabel || tag });
       if (S.pending.size > 30) S.pending.delete(S.pending.keys().next().value);

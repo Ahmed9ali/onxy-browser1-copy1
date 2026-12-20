@@ -1155,6 +1155,20 @@ object AutomationEngine {
                         true
                     }
 
+                    StepKind.RefreshPage -> {
+                        updateStatus("Refreshing the page...")
+                        markDoc(webView)
+                        withContext(Dispatchers.Main) { webView.reload() }
+                        // wait until the NEW document has replaced the old one, then until it has loaded
+                        var w = 0L
+                        while (w < 6000L && docAlive(webView)) { delay(200); w += 200 }
+                        waitForPageReady(webView)
+                        ensureExecutor(webView)
+                        markDoc(webView)
+                        segmentStart = stepIdx + 1   // what was typed before the refresh is gone on purpose: never redo it
+                        true
+                    }
+
                     StepKind.CaptchaWait -> {
                         _captchaState.postValue(true)
                         updateState(AutomationState.WAITING_CAPTCHA_HUMAN)
@@ -2005,7 +2019,12 @@ object AutomationEngine {
             val ordinal = sameBefore + 1
             val canonicalType = if (ordinal in 2..9 && plainType != "choice" && plainType != "checkbox") plainType + ordinal else plainType
             val chosenNow = sanitizeString(obj.optString("chosen", ""), 90)
+            // A tick box is named by what the recording DID to it: "Tick: Receive product updates" / "Untick: Receive promotional offers"
+            val tickName = if (stepKind == StepKind.Field && obj.has("ticked") &&
+                VaultRepository.splitOrdinal(plainType.lowercase()).first.endsWith("checkbox")
+            ) tickStepName(obj.optBoolean("ticked", true), obj.optString("displayLabel", "")) else ""
             var rawLabel = when {
+                tickName.isNotBlank() -> tickName
                 stepKind == StepKind.ClickNext -> obj.optString("buttonLabel", "Next button")
                 plainType == "website" -> "Website Input"
                 plainType == "company" -> "Company Input"
@@ -2016,7 +2035,7 @@ object AutomationEngine {
                     obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim().take(40) + " Input"
                 else -> FieldTypeMapper.fieldRowLabel(plainType, obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
             }
-            if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" &&
+            if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" && tickName.isBlank() &&
                 !(plainType == "dob" && isRangeDateLabel(obj.optString("displayLabel", "")))) {
                 rawLabel = if (rawLabel.endsWith(" Input")) rawLabel.removeSuffix(" Input") + " $ordinal Input" else "$rawLabel $ordinal"
             }
@@ -2068,6 +2087,15 @@ object AutomationEngine {
             Log.e(TAG, "onRecorderElementCaptured parse fail: ${e.message}")
             ackRecorder(seq, false, "error: ${e.message}")
         }
+    }
+
+    /** "Tick: Receive product updates" / "Untick: Receive promotional offers": the label is shortened to about 30 characters with "…". */
+    private fun tickStepName(ticked: Boolean, label: String): String {
+        val word = if (ticked) "Tick" else "Untick"
+        val clean = label.replace(Regex("[\\s*:]+$"), "").replace(Regex("\\s+"), " ").trim()
+        if (clean.isBlank() || clean.equals("Element", true) || clean.equals("Checkbox", true)) return "$word checkbox"
+        val short = if (clean.length > 30) clean.take(29).trimEnd() + "…" else clean
+        return "$word: $short"
     }
 
     /** The NAME of the field a choice belongs to ("Country", "State"), never the value it currently shows ("India", "Select State"). */

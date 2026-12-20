@@ -370,7 +370,14 @@ object VaultRepository {
             anyFound = true
 
             val byType = linkedMapOf<String, MutableList<Pair<Int, VaultEntry>>>()
-            for (pair in indexedUnused) {
+            // A group named like a field of the script ("referral code" for the "referralcode" box) holds THAT field's values, whatever
+            // type the single-value guesser gave each line when the group was made ("AB12CD" can look like text, a username, a code...).
+            val groupKey = slotKey(name)
+            val groupIsField = needs.containsKey(groupKey) && groupKey !in setOf("text", "email", "phone", "password", "dob", "choice") &&
+                indexedUnused.none { effectiveType(it.second, group.name) == groupKey }
+            if (groupIsField) {
+                byType[groupKey] = indexedUnused.toMutableList()
+            } else for (pair in indexedUnused) {
                 val key = effectiveType(pair.second, group.name)
                 byType.getOrPut(key) { mutableListOf() }.add(pair)
             }

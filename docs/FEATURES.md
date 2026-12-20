@@ -66,6 +66,10 @@ Single source of truth for Onyx Browser capabilities and status.
 - `[x]` **RAM-Aware LRU WebView Pool (`TabCoordinator`)**: Scales live WebViews (3–5) by device memory class, hibernating inactive tabs to disk (or memory for incognito) and responding to `onTrimMemory`.
 - `[x]` **Popup & Window Integrity**: User-gesture gated `onCreateWindow`, accurate `window.close()` tab targeting, transient popup retirement on download/intent handoff, and adjacent tab selection on close.
 - `[x]` **Swipe-to-Switch Tabs (`TabSwipeController`)**: Swipe sideways on the address bar to move to the next / previous tab of the current mode (normal or incognito). The bar follows the finger, slides out on a long or fast swipe, the new tab's bar and page slide in from the opposite side; a short swipe or the first / last tab springs back. Disabled while the address field is being edited.
+- `[x]` **Pull-to-Refresh circle**: The refresh circle slides out from under the address bar (its offsets are measured from the page layout's own top), snaps back or refreshes on release, and is reset when a pull is abandoned.
+- `[x]` **Automation: Refresh Page step**: "Refresh Page" in Add Step / Function (and "+ Refresh" while recording) reloads the page and waits for it before the next step.
+- `[x]` **Automation: data groups on the script screen**: Groups that fit the script's fields (by name, else by their entries) are ticked for a new script; the others sit in a collapsible "Other data groups" section. A group named like a field ("referral code") supplies that field whatever type its lines were guessed as.
+- `[x]` **Automation: tick / untick steps** are named "Tick: <label>" / "Untick: <label>"; the tap that opens a collapsed section ("Referral Code (Optional)") is recorded as a click before the box inside it.
 - `[x]` **Omnibox, Clipboard & Scanner**: Low-latency multi-engine suggestions (`SearchSuggestionRepository`), custom search engines with keyword triggers, zero-toast Android 12+ lazy clipboard suggestions with eye-reveal toggle, voice search, reverse image search, and CameraX + ML Kit QR/barcode scanner.
 
 ---

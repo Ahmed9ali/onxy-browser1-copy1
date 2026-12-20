@@ -3,7 +3,7 @@ package com.onyx.browser.automation
 import org.json.JSONObject
 import java.util.UUID
 
-enum class StepKind { Field, Wait, CaptchaWait, ClickNext, DeleteCookies, Loop, LoopStart, LoopEnd }
+enum class StepKind { Field, Wait, CaptchaWait, ClickNext, DeleteCookies, Loop, LoopStart, LoopEnd, RefreshPage }
 
 data class RecordedStep(
     val id: String = UUID.randomUUID().toString(),

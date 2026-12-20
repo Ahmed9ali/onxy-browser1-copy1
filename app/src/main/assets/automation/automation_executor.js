@@ -1499,7 +1499,7 @@
     }
     return false;
   }
-  function wheelItems(col, kind) {
+  function wheelItems(col, kind, unclipped) {
     var out = [], all;
     try { all = Array.prototype.slice.call(col.querySelectorAll("*")); } catch (_) { return out; }
     var doc = col.ownerDocument;
@@ -1514,9 +1514,11 @@
       var r = n.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      var vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
-      if (cx < 0 || cy < 0 || cx > vw || cy > vh) continue;
-      if (clippedAway(n, cx, cy)) continue;   // outside the wheel window (a mask on top of it does not matter)
+      if (!unclipped) {
+        var vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
+        if (cx < 0 || cy < 0 || cx > vw || cy > vh) continue;
+        if (clippedAway(n, cx, cy)) continue;   // outside the wheel window (a mask on top of it does not matter)
+      }
       out.push({ el: n, n: v, cy: cy, cx: cx, h: r.height });
     }
     out.sort(function (a, b) { return a.cy - b.cy; });
@@ -1557,6 +1559,9 @@
     var cr = col.getBoundingClientRect(), vh = col.ownerDocument.defaultView.innerHeight;
     var mid = (Math.max(cr.top, 0) + Math.min(cr.bottom, vh)) / 2;
     if (!(cr.height > 0) || Math.min(cr.bottom, vh) - Math.max(cr.top, 0) < 20) mid = (items[0].cy + items[items.length - 1].cy) / 2;
+    // the page's own selection line (read from the chosen row of the other columns, or from this column when it was last settled)
+    var WK = g.__ddgWheel;
+    if (WK && WK.col === col && WK.lineY != null) mid = WK.lineY;
     if (!center) {
       center = items[0];
       items.forEach(function (i) { if (Math.abs(i.cy - mid) < Math.abs(center.cy - mid)) center = i; });
@@ -1584,6 +1589,43 @@
       }
     }
     return null;
+  }
+  // The y of the page's selection line: where the OTHER columns of the same wheel group mark their chosen row.
+  // (A column that is being dragged has no marked row, and the column's own box is useless: it is often the whole, moving list.)
+  function wheelLineFromSiblings(col) {
+    try {
+      var ccx = col.getBoundingClientRect(); ccx = ccx.left + ccx.width / 2;
+      var ys = [], e = col.parentElement;
+      for (var k = 0; e && k < 5; k++, e = e.parentElement) {
+        var nodes = e.querySelectorAll("[class*=active],[class*=selected],[class*=current],[class*=checked],[aria-selected=true]");
+        for (var i = 0; i < nodes.length && i < 240; i++) {
+          var n = nodes[i];
+          if (col.contains(n) || n.contains(col)) continue;
+          var t = text(n);
+          if (!t || !/^\d{1,4}$/.test(t)) continue;
+          var r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.height > 120) continue;
+          if (Math.abs(r.left + r.width / 2 - ccx) < 20) continue;
+          ys.push(r.top + r.height / 2);
+        }
+        if (ys.length) break;
+      }
+      if (!ys.length) return null;
+      ys.sort(function (a, b) { return a - b; });
+      var med = ys[Math.floor(ys.length / 2)];
+      var agree = ys.filter(function (y) { return Math.abs(y - med) <= 6; });
+      return agree.length * 2 > ys.length ? med : null;
+    } catch (_) { return null; }
+  }
+  // the row of the wanted value, wherever it is (also out of the wheel's window: its box is still laid out)
+  function findWheelRow(col, kind, n) {
+    var all = wheelItems(col, kind, true).filter(function (i) { return i.n === n; });
+    if (!all.length) return null;
+    if (all.length === 1) return all[0];
+    var xs = wheelItems(col, kind, false).map(function (i) { return i.cx; }).sort(function (a, b) { return a - b; });
+    var mx = xs.length ? xs[Math.floor(xs.length / 2)] : all[0].cx, best = all[0];
+    all.forEach(function (i) { if (Math.abs(i.cx - mx) < Math.abs(best.cx - mx)) best = i; });
+    return best;
   }
   // wait until the wheel stops moving (snap animation), then read it
   async function settledState(col, kind, W) {
@@ -1686,7 +1728,10 @@
     for (var it = 0; it < 120; it++) {
       if (g.__ddgGen !== gen) { g.__ddgWheel = null; return { ok: false, err: "cancelled: a newer step started" }; }
       if (Date.now() > deadline) { g.__ddgWheel = null; lockPage(false); return { ok: false, err: "the " + dp.kind + " wheel did not reach " + p.wanted + " in time" }; }
+      var lyS = wheelLineFromSiblings(col);
+      if (lyS !== null) W.lineY = lyS;
       var s = await settledState(col, dp.kind, W);
+      if (s.marked && s.center && lyS === null) W.lineY = s.center.cy;   // this column's own chosen row sits on the line
       // the wheel's real window: its list is often taller than what its clipping parent shows
       var cr = visibleRect(col), band = safeBand();
       var top = cr.top, bot = cr.bottom;
@@ -1702,6 +1747,47 @@
         await sleep(150); continue;
       }
       var haveCenter = s.items.length >= 1 && s.center;
+      // v40: the column is not marked (the highlight lines are gone) while the page's selection line is known. The page marks a row only
+      // after it snapped on the line, so judge by where the wanted row really is, never by the page's date text (which can already
+      // show the wanted year while the drawn wheel is left between rows, or far off). Move that row onto the line with real, slow drags.
+      if (!s.marked && W.lineY != null && s.items.length >= 2 && (W.geoTries || 0) < 14) {
+        var trow = findWheelRow(col, dp.kind, dp.n);
+        if (trow) {
+          var rowHg = W.rowH || 24, tolG = Math.max(3, rowHg * 0.12), offG = trow.cy - W.lineY, vhG = window.innerHeight || 800;
+          if (W.geoReq != null && W.geoPrevCy != null) {
+            var shG = trow.cy - W.geoPrevCy;
+            if (Math.abs(shG) > 1) { var rtG = shG / W.geoReq; W.geoK = Math.min(5, Math.max(0.2, Math.abs(rtG))); W.geoS = rtG < 0 ? -1 : 1; W.geoStill = 0; }
+            else { W.geoStill = (W.geoStill || 0) + 1; if (W.geoStill % 2 === 0) W.geoAlt = !W.geoAlt; }
+            W.geoReq = null;
+          }
+          var fG = null;
+          if (Math.abs(offG) > tolG) {
+            var KG = W.geoK || 1, SG = W.geoS || 1;
+            fG = -offG / (KG * SG);
+            var capG = W.geoK ? vhG - 24 : Math.max(rowHg * 10, 160);
+            if (Math.abs(fG) > capG) fG = fG > 0 ? capG : -capG;
+            if (Math.abs(fG) < 12) fG = fG < 0 ? -12 : 12;
+          } else if ((W.geoNudge || 0) < 2) {
+            // on the line but the page has not marked it: a short real drag makes it let go and snap
+            W.geoNudge = (W.geoNudge || 0) + 1;
+            fG = (W.geoNudge % 2 ? 1 : -1) * 12;
+          }
+          if (fG !== null) {
+            W.geoTries = (W.geoTries || 0) + 1;
+            W.geoReq = fG; W.geoPrevCy = trow.cy;
+            g.__ddgFam = "none";   // injected touches leave this wheel unsnapped: only a real finger from here on
+            var crG = visibleRect(col), natG = nativeInfo(col, null, null, null, null, true);
+            var wlG = Math.max(top + 6, 4), whG = Math.min(bot - 6, vhG - 4);
+            if (whG - wlG < 10) { wlG = 4; whG = vhG - 4; }
+            var y1G = W.geoAlt ? W.lineY : (fG < 0 ? whG : wlG), y2G = y1G + fG;
+            if (y2G < 4) y2G = 4; if (y2G > vhG - 4) y2G = vhG - 4;
+            if (y1G < 4) y1G = 4; if (y1G > vhG - 4) y1G = vhG - 4;
+            if (Math.abs(y2G - y1G) < 8) y2G = y1G + (fG < 0 ? -8 : 8);
+            lockPage(true);
+            return { ok: false, stage: "wheel", err: "wheel needs a drag", swipe: { x: crG.left + crG.width / 2, y: y1G, y2: y2G, dpr: natG.dpr, vx: natG.vx, vy: natG.vy, vs: natG.vs } };
+          }
+        }
+      }
       // v39: a wheel that does not mark its selected row (Huawei's year column) selects on the row that sits ON the selection line.
       // A drag that ends between two rows leaves the page without a selection (the highlight is gone, its date keeps the old year).
       // At the target row, nudge it onto the line with small drags, learning how far the wheel follows the finger.
@@ -1741,7 +1827,8 @@
       if (g.__ddgFam && g.__ddgFam !== "none" && s.header !== null && haveCenter && s.marked && s.header !== s.center.n) {
         g.__ddgFam = "none"; W.gain = 1; W.gainSmall = 0; W.lastNom = null; W.lastCur = null; W.hist = []; W.cyc = 0; W.noMove = 0; continue;
       }
-      var cn = (haveCenter && s.marked) ? s.center.n : (s.header !== null ? s.header : (haveCenter ? s.center.n : null));
+      // unmarked column, selection line known: the row on the line is what is shown (the date text can lag behind the drawn wheel)
+      var cn = (haveCenter && (s.marked || W.lineY != null)) ? s.center.n : (s.header !== null ? s.header : (haveCenter ? s.center.n : null));
       if (cn === null) return { ok: false, err: "the wheel shows no readable items" };
       var need = dp.n - cn;
       if (need !== 0 && (!W.hiddenTried || (W.cyc >= 3 && W.hiddenTried === true))) {
@@ -1752,7 +1839,7 @@
         // the value must still be right a moment later (a wheel can settle back)
         await sleep(350);
         var s3 = wheelState(col, dp.kind), h3 = headerPart(col, dp.kind);
-        var c3 = (s3.center && s3.marked) ? s3.center.n : (h3 !== null ? h3 : (s3.center ? s3.center.n : null));
+        var c3 = (s3.center && (s3.marked || W.lineY != null)) ? s3.center.n : (h3 !== null ? h3 : (s3.center ? s3.center.n : null));
         if (c3 === dp.n) { g.__ddgWheel = null; return { ok: true, via: "wheel" }; }
         continue;
       }
