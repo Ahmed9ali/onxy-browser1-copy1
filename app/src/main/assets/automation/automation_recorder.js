@@ -1618,7 +1618,9 @@
           inside = lastTap.x >= r.left - 8 && lastTap.x <= r.right + 8 && lastTap.y >= r.top - 8 && lastTap.y <= r.bottom + 8;
         }
         // v42: the section a tap just opened focuses its own box: that box is the next step (the opener click is recorded before it)
-        if (!inside && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
+        // v44: ...but NOT the search box of a country / code / state list that the picker tap just opened (mrd.com): that box is part of the list
+        const pickerJustTapped = (PICKTAP && Date.now() - PICKTAP < 5000) || !!SESSION || !!(RECENT && Date.now() - RECENT.t < 5000);
+        if (!inside && !pickerJustTapped && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
         if (!inside) { S.ignored++; log("IGNORED (focusin): focus not caused by a tap on it"); return; }
       }
 
@@ -2251,9 +2253,26 @@
     g.__automationRecorderInstalled = true;
     // v43: frames the document-start script does not reach (about:srcdoc / about:blank, written by script) get the recorder from here.
     // Only same-origin frames can be entered; a cross-origin one throws and is left to the document-start script.
+    // v44: iframes that live inside a shadow root (open, or closed and seen by the document-start script) are found too
+    function frameEls() {
+      const out = [];
+      const walk = function (root, depth) {
+        try {
+          Array.prototype.forEach.call(root.querySelectorAll("iframe,frame"), function (f) { out.push(f); });
+          if (depth > 4) return;
+          const all = root.querySelectorAll("*");
+          for (let i = 0; i < all.length && i < 4000; i++) {
+            const sr = all[i].shadowRoot || (g.__ddgShadow && g.__ddgShadow.map && g.__ddgShadow.map.get(all[i]));
+            if (sr) walk(sr, depth + 1);
+          }
+        } catch (_) {}
+      };
+      walk(document, 0);
+      return out;
+    }
     function adoptFrames() {
       try {
-        const fs = document.querySelectorAll("iframe,frame");
+        const fs = frameEls();
         for (let i = 0; i < fs.length; i++) {
           let w = null, d = null;
           try { w = fs[i].contentWindow; d = fs[i].contentDocument; } catch (_) { continue; }

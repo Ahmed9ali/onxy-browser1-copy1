@@ -304,6 +304,23 @@
     st[key] = pick; used.push(pick);
     return pick;
   }
+  // v44: iframes inside shadow roots (open, or closed and seen by the document-start script)
+  function frameEls() {
+    var out = [];
+    function walk(root, depth) {
+      try {
+        Array.prototype.forEach.call(root.querySelectorAll("iframe,frame"), function (f) { out.push(f); });
+        if (depth > 4) return;
+        var all = root.querySelectorAll("*");
+        for (var i = 0; i < all.length && i < 4000; i++) {
+          var sr = all[i].shadowRoot || (g.__ddgShadow && g.__ddgShadow.map && g.__ddgShadow.map.get(all[i]));
+          if (sr) walk(sr, depth + 1);
+        }
+      } catch (_) {}
+    }
+    walk(document, 0);
+    return out;
+  }
   function findElement(p) {
     var inShadow = String(p.css || "").indexOf(" >>> ") >= 0;
     var tries = [
@@ -1923,6 +1940,8 @@
       var dy = -reqVal * sign * rowH;               // finger moves up when the wanted value lies further down the list
       var minTravel = Math.max(14, rowH * 0.4);
       // 1st choice: inject the drag from script (any distance). Probed once per page; real touch when ignored.
+      // v44: Huawei's wheels are thrown out of step by injected touches (the page's date jumps to 2026 and stays): real finger only
+      if (g.__ddgFam === undefined && /(^|\.)huawei\.com$/i.test(location.hostname)) g.__ddgFam = "none";
       if (g.__ddgFam === undefined) {
         W.lastCur = cn;
         var probe = ["touch", "pointer", "mouse"], hit = null;
@@ -2223,13 +2242,52 @@
       await sleep(180);
     } catch (_) {}
   }
+  // v44: a field that is not on the page yet may sit in a collapsed section ("Referral Code (Optional) v", "Add a promo code"): the
+  // recording did not keep the tap that opened it. Tap the short visible text that names the field, once, and look again.
+  var __revealed = typeof WeakSet === "function" ? new WeakSet() : null;
+  function revealCollapsedSection(p) {
+    try {
+      var clean = function (s) { return canon(String(s || "").replace(/\(.*?\)|\[.*?\]/g, " ")).replace(/\s+/g, " ").trim(); };
+      var hints = (p.hints || []).concat([p.placeholder, p.displayLabel, p.ariaLabel, p.label]).map(clean).filter(function (h) { return h.length >= 4 && !/^(input|text|field|element|button|option)$/.test(h); });
+      hints = hints.filter(function (h, i) { return hints.indexOf(h) === i; });
+      if (!hints.length) return false;
+      var all = document.querySelectorAll("button,summary,a,label,p,span,div,h2,h3,h4,li,[role=button],[aria-expanded]");
+      var best = null, bestScore = 0;
+      for (var i = 0; i < all.length && i < 3000; i++) {
+        var n = all[i];
+        if (__revealed && __revealed.has(n)) continue;
+        if (n.children && n.children.length > 4) continue;
+        var raw = (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim();
+        if (!raw || raw.length > 70) continue;
+        var t = clean(raw), score = 0;
+        for (var h = 0; h < hints.length; h++) if (t === hints[h]) score = Math.max(score, 3); else if (t.indexOf(hints[h]) === 0 || hints[h].indexOf(t) === 0 && t.length >= 4) score = Math.max(score, 2);
+        if (!score || !visible(n)) continue;
+        if (n.getAttribute("aria-expanded") === "false") score += 3;
+        else if (n.getAttribute("aria-expanded") === "true") continue;
+        if (n.querySelector("svg,i,img") || /chevron|arrow|caret|expand|collaps|accordion|toggle/i.test(String(n.className && n.className.baseVal != null ? n.className.baseVal : n.className || ""))) score += 1;
+        if (score > bestScore) { best = n; bestScore = score; }
+      }
+      if (!best) return false;
+      if (__revealed) __revealed.add(best);
+      synthClick(best, false);
+      return true;
+    } catch (_) { return false; }
+  }
   async function fill(p) {
     var started = Date.now(), el = null;
     // v39: the 2nd, 3rd... pick of a multi-choice: the control changed after the first pick (a chip took the place of the placeholder,
     // the search box lost its attributes), so what was recorded no longer finds it. It is the control the first pick used.
     var mkey = [p.css || "", p.xpath || "", p.id || "", p.name || "", (p.hints || []).join("|")].join("\u00a6");
     if (p.multiIndex > 0 && g.__ddgMultiHost && g.__ddgMultiHost.key === mkey && g.__ddgMultiHost.el.isConnected) el = g.__ddgMultiHost.el;
-    while (Date.now() - started < ELEMENT_WAIT_MS && !el) { el = findElement(p); if (!el) await sleep(250); }
+    var revealTries = 0;
+    while (Date.now() - started < ELEMENT_WAIT_MS && !el) {
+      el = findElement(p);
+      if (!el) {
+        // v44: not there after 1.5 s: it may be inside a collapsed section; open it (at most twice)
+        if (revealTries < 2 && Date.now() - started > 1500 + revealTries * 2500 && revealCollapsedSection(p)) { revealTries++; await sleep(700); continue; }
+        await sleep(250);
+      }
+    }
     if (!el) return J({ ok: false, err: "field not found" });
     await bringIntoView(el);
     try { await ensureEnabled(el); } catch (_) {}
@@ -2606,7 +2664,7 @@
       }
       function addFrameOffset(n, src) {
         try {
-          var f = Array.prototype.slice.call(document.querySelectorAll("iframe,frame")).filter(function (x) { return x.contentWindow === src; })[0];
+          var f = frameEls().filter(function (x) { return x.contentWindow === src; })[0];
           if (f) { var r = f.getBoundingClientRect(); n.x += r.left + f.clientLeft; n.y += r.top + f.clientTop; }
         } catch (_) {}
       }
@@ -2668,7 +2726,7 @@
   // v43: frames the document-start script does not reach (about:srcdoc / about:blank written by script) get the executor from here
   setInterval(function () {
     try {
-      var fs = document.querySelectorAll("iframe,frame");
+      var fs = frameEls();
       for (var i = 0; i < fs.length; i++) {
         var w = null, d = null;
         try { w = fs[i].contentWindow; d = fs[i].contentDocument; } catch (_) { continue; }
