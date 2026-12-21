@@ -25,8 +25,9 @@
  *  - keyboard suppressed with inputmode=none before focus
  *  - top frame only
  */
-(function () {
+(function __ddgRecorderMain() {
   "use strict";
+  try { if (!window.__ddgRecSrc) window.__ddgRecSrc = "(" + String(__ddgRecorderMain) + ")();"; } catch (_) {}
   // v37: never run inside anti-bot / captcha frames: injected code there makes Cloudflare Turnstile, hCaptcha, reCAPTCHA, Arkose,
   // DataDome, PerimeterX and eBay's bot check fail ("Verification failed", "Pardon our interruption")
   try {
@@ -247,6 +248,7 @@
       startSession(host, meta, { page: true, openerUrl: p.url });
     } catch (e) { warn("resume failed: " + (e && e.message)); }
   }
+  let lastDateOpen = null;   // v43: the last box recorded as a date part (Birth year) whose list is open: a row tapped in it is its answer
   let lastTextCap = null;   // v35: the last text box recorded (a year list's search box)
   let lastWheelCol = null, lastWheelAt = 0;
   const wheelSeen = new WeakMap();   // column -> time it was recorded
@@ -722,6 +724,19 @@
 
   // "Email/Mobile (without country code)": the words only tell what NOT to type, they are not the country-code picker
   const NOT_CC = /\(?\b(?:without|excluding|exclude|no|not\s+including|minus)\s+(?:the\s+)?(?:country|area|dial(?:l?ing)?|international)\s*(?:calling\s*)?(?:code|prefix)\)?/gi;
+  // the short caption just in front of a box (previous sibling text, up to 3 levels out): "Birth year" over a custom select
+  function captionBefore(el) {
+    let n = el;
+    for (let d = 0; n && d < 3 && n !== document.body; d++, n = n.parentElement) {
+      let p = n.previousElementSibling;
+      for (let k = 0; p && k < 2; k++, p = p.previousElementSibling) {
+        if (p.querySelector && p.querySelector("input,select,textarea")) break;
+        const t = String(p.innerText || p.textContent || "").replace(/\s+/g, " ").trim();
+        if (t && t.length <= 40) return t.toLowerCase();
+      }
+    }
+    return "";
+  }
   function classifyCore(el, own, context, freshContext) {
     own = String(own || "").replace(NOT_CC, " "); context = String(context || "").replace(NOT_CC, " "); freshContext = String(freshContext || "");
     const tag = (el.tagName || "").toLowerCase();
@@ -733,6 +748,8 @@
     const ownText = (el.innerText || el.textContent || el.value || "").replace(/\s+/g, " ").trim();
     if (el.id === "selectedCountry" || /hwid-selectedCountryName/i.test(own) || /selectedcountry/i.test(own)) return "country";
     if (el.getAttribute("data-type") === "fydeos_select" || /\bchoose_value\b/.test(own)) {
+      // the page labels this box with a caption in front of it ("Birth year"): it is not in the context text, read it here
+      try { const cap = captionBefore(el); if (cap) context = (context + " " + cap).trim(); } catch (_) {}
       if (/\b(year|birth year|date of birth|dob|birthday)\b/.test(context + " " + own)) return "dobYear";
       if (/\b(month)\b/.test(context + " " + own)) return "dobMonth";
       if (/\b(day)\b/.test(context + " " + own)) return "dobDay";
@@ -1726,6 +1743,11 @@
           }
         } catch (_) {}
       }
+      // v43: the box that was just recorded as "Birth year" opened a list of years: the year tapped in it is the answer, not a second step
+      if (wheel && lastDateOpen && now - lastDateOpen.t < 90000 && lastDateOpen.type === wheel.type && lastDateOpen.el.isConnected && !lastDateOpen.el.contains(actual)) {
+        ignore("IGNORED (" + src + "): a row of the list opened by the " + lastDateOpen.type + " box just recorded", actual);
+        return;
+      }
       if (wheel) {
         if ((lastWheelCol === actual && now - lastWheelAt < 30000) || (wheelSeen.get(actual) && now - wheelSeen.get(actual) < 120000)) { ignore("IGNORED (" + src + "): same wheel tapped again", actual); return; }
         lastWheelCol = actual; lastWheelAt = now; wheelSeen.set(actual, now);
@@ -1915,6 +1937,7 @@
       sendToBridge(payload, actual);
       if (!wheel && kind === "Field") FIELDREC.set(actual, payload.fid);
       if (radioGrp && radioOption) RADIOGRP.set(radioGrp.container, { fid: payload.fid, meta: { fid: payload.fid, css: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth, displayLabel: payload.displayLabel, ariaLabel: payload.ariaLabel, placeholder: payload.placeholder, el: actual } });
+      if (!wheel && /^dob(Year|Month|Day)$/.test(String(payload.looksLike || ""))) lastDateOpen = { el: actual, t: Date.now(), type: payload.looksLike };
       if (isTextField(actual)) lastTextCap = { el: actual, t: Date.now(), fid: payload.fid, css: payload.cssSelector, xpath: payload.xpath, frameHost: payload.frameHost, frameDepth: payload.frameDepth };
 
       // a tap on a control that may be a dropdown starts the session that decides, by what appears next, whether it is one
@@ -2226,6 +2249,25 @@
     };
 
     g.__automationRecorderInstalled = true;
+    // v43: frames the document-start script does not reach (about:srcdoc / about:blank, written by script) get the recorder from here.
+    // Only same-origin frames can be entered; a cross-origin one throws and is left to the document-start script.
+    function adoptFrames() {
+      try {
+        const fs = document.querySelectorAll("iframe,frame");
+        for (let i = 0; i < fs.length; i++) {
+          let w = null, d = null;
+          try { w = fs[i].contentWindow; d = fs[i].contentDocument; } catch (_) { continue; }
+          if (!w || !d || !d.documentElement || w.__automationRecorderInstalled || w.__ddgAdoptTry === d) continue;
+          if (d.readyState === "loading") continue;
+          w.__ddgAdoptTry = d;
+          try {
+            if (!w.__ddgDD && window.__ddgDDSrc) w.eval(window.__ddgDDSrc);
+            if (window.__ddgRecSrc) { w.eval(window.__ddgRecSrc); log("recorder placed in a frame the page script could not reach: " + (fs[i].src || "srcdoc/blank")); }
+          } catch (e) { log("could not place the recorder in a frame: " + (e && e.message)); }
+        }
+      } catch (_) {}
+    }
+    setInterval(adoptFrames, 700);
     setTimeout(function () { toast("Recorder " + VERSION + (IS_TOP ? "" : " (frame " + frameKey() + ")") + " ready", "#2563EB", null); }, 400);
     if (!IS_TOP) { try { window.top.postMessage({ __ddgRec: "hello" }, "*"); } catch (_) {} }
     log("Recorder " + VERSION + " installed readyState=" + document.readyState + " url=" + location.href);

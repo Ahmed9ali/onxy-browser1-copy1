@@ -24,7 +24,7 @@
  *   - open shadow roots are searched
  *   - fields inside cross-origin iframes are reached through postMessage (no eval, so page CSP does not matter)
  */
-(function () {
+(function __ddgExecutorMain() {
   "use strict";
   // v37: never run inside anti-bot / captcha frames: injected code there makes Cloudflare Turnstile, hCaptcha, reCAPTCHA, Arkose,
   // DataDome, PerimeterX and eBay's bot check fail ("Verification failed", "Pardon our interruption")
@@ -36,6 +36,7 @@
   } catch (_) {}
   var g = globalThis;
   if (g.__ddgExec) return;
+  try { if (!g.__ddgExecSrc) g.__ddgExecSrc = "(" + String(__ddgExecutorMain) + ")();"; } catch (_) {}
 
   // Shadow roots made with mode "closed" cannot be reached from outside (el.shadowRoot is null, and a tap inside is reported as a tap on the
   // host). A document-start script sees them being made: keep each root, so taps inside can be recorded and fields inside can be filled.
@@ -1727,6 +1728,18 @@
     return false;
   }
 
+  function nativelyScrollable(col) {
+    try {
+      var nodes = [col];
+      var q = col.querySelectorAll("*"); for (var i = 0; i < q.length && i < 60; i++) nodes.push(q[i]);
+      var up = col.parentElement; for (var d = 0; up && d < 4; d++, up = up.parentElement) nodes.push(up);
+      for (var k = 0; k < nodes.length; k++) {
+        var e = nodes[k], cs = getComputedStyle(e);
+        if (/(auto|scroll)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 4) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
   async function chooseWheel(col, p) {
     var dp = datePart(p);
     if (!g.__ddgWheel || g.__ddgWheel.col !== col) g.__ddgWheel = { col: col, lastCenter: null, stuck: 0, synthDead: false, flip: false, swipes: 0, lastDist: null, gain: 1, lastReq: null, lastCur: null, sign: 0, rowH: 0, noMove: 0, rounds: 0, okHits: 0, lastNom: null, hist: [], cyc: 0, gainSmall: 0 };
@@ -1759,7 +1772,14 @@
       // v40: the column is not marked (the highlight lines are gone) while the page's selection line is known. The page marks a row only
       // after it snapped on the line, so judge by where the wanted row really is, never by the page's date text (which can already
       // show the wanted year while the drawn wheel is left between rows, or far off). Move that row onto the line with real, slow drags.
-      if (!s.marked && W.lineY != null && s.items.length >= 2 && (W.geoTries || 0) < 14) {
+      // v43: a wheel that is moved by a CSS transform (no native scroll box) and whose selection line is known is driven by real, slow
+      // finger drags from the first move. Injected touches (the probe below) move its picture without its page state, and the page
+      // is left with the picture far off and its date text on another year: so they are never tried on such a wheel.
+      if (W.realOnly === undefined && W.lineY != null && s.items.length >= 3) {
+        W.realOnly = !nativelyScrollable(col);
+        if (W.realOnly) g.__ddgFam = "none";
+      }
+      if ((!s.marked || W.realOnly) && W.lineY != null && s.items.length >= 2 && (W.geoTries || 0) < 14) {
         var trow = findWheelRow(col, dp.kind, dp.n);
         if (trow) {
           var rowHg = W.rowH || 24, tolG = Math.max(3, rowHg * 0.12), offG = trow.cy - W.lineY, vhG = window.innerHeight || 800;
@@ -1776,7 +1796,7 @@
             var capG = W.geoK ? vhG - 24 : Math.max(rowHg * 10, 160);
             if (Math.abs(fG) > capG) fG = fG > 0 ? capG : -capG;
             if (Math.abs(fG) < 12) fG = fG < 0 ? -12 : 12;
-          } else if ((W.geoNudge || 0) < 2) {
+          } else if (!s.marked && (W.geoNudge || 0) < 2) {
             // on the line but the page has not marked it: a short real drag makes it let go and snap
             W.geoNudge = (W.geoNudge || 0) + 1;
             fG = (W.geoNudge % 2 ? 1 : -1) * 12;
@@ -2645,5 +2665,18 @@
     );
   }, false);
 
+  // v43: frames the document-start script does not reach (about:srcdoc / about:blank written by script) get the executor from here
+  setInterval(function () {
+    try {
+      var fs = document.querySelectorAll("iframe,frame");
+      for (var i = 0; i < fs.length; i++) {
+        var w = null, d = null;
+        try { w = fs[i].contentWindow; d = fs[i].contentDocument; } catch (_) { continue; }
+        if (!w || !d || !d.documentElement || w.__ddgExec || w.__ddgExecTry === d || d.readyState === "loading") continue;
+        w.__ddgExecTry = d;
+        try { if (!w.__ddgDD && g.__ddgDDSrc) w.eval(g.__ddgDDSrc); if (g.__ddgExecSrc) w.eval(g.__ddgExecSrc); } catch (_) {}
+      }
+    } catch (_) {}
+  }, 700);
   g.__ddgExec = { run: run, fill: fill, click: click, verify: verify, version: "e1" };
 })();

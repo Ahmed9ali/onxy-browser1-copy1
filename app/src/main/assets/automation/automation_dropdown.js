@@ -13,8 +13,9 @@
  * The recorder and the replay both import this file, so they always agree on what a dropdown, a popup and a row are.
  * It must be loaded BEFORE automation_recorder.js and automation_executor.js (the Kotlin side prepends it).
  */
-(function (g) {
+(function __ddgDropdownMain(g) {
   "use strict";
+  try { if (!g.__ddgDDSrc) g.__ddgDDSrc = "(" + String(__ddgDropdownMain) + ")(window);"; } catch (_) {}
   if (g.__ddgDD) return;
   // v38: nothing below may run inside a bot-check frame. The attachShadow patch is a non-native function there, which Turnstile,
   // hCaptcha, reCAPTCHA and the like notice ("Verification failed"). The recorder and the executor skip these frames themselves.
@@ -207,6 +208,16 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     } catch (_) {}
     return null;
   }
+  function adjacentTo(host, root) {
+    try {
+      if (root.contains(host) || host.contains(root)) return false;
+      if (host.nextElementSibling === root || root.previousElementSibling === host) return true;
+      const hp = host.parentElement;
+      if (hp && (hp.nextElementSibling === root || root.parentElement === hp)) return true;
+      const hpp = hp && hp.parentElement;
+      return !!(hpp && root.parentElement === hpp && hp.nextElementSibling === root);
+    } catch (_) { return false; }
+  }
   function covers(q) {
     try { const r = q.getBoundingClientRect(); return r.width * r.height >= 0.6 * innerWidth * innerHeight; } catch (_) { return false; }
   }
@@ -263,7 +274,10 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (root.querySelector(pickerPage ? "input[type=password],input[type=email],input[type=tel],textarea,select" : "input[type=password],input[type=email],input[type=tel],textarea,select,form")) return why("has form fields");
       // a view that merely REPLACED the content (a "Next" button that moved on to the next screen of a form) is a page, not a list. Only a
       // control that is a picker (a typed country / code / state, a select-like widget) can open a list page that is not a floating layer.
-      const real = floatingOf(root);
+      let real = floatingOf(root);
+      // a list that opens IN the page flow right after its trigger (it pushes the content below it down; React / div selects): the same layer
+      // as a floating one when it sits next to the opener and holds several short rows
+      if (!real && host && !ctx.page && adjacentTo(host, root)) real = root;
       const floating = ctx.page || real || covers(root);
       if (!floating) return why("not a floating layer");
       if (!ctx.page && !real && textFields(root).length >= 2) return why("a form view (several text fields), not a list");
@@ -281,7 +295,10 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (rows.every(function (r) { return dateRow(rowText(r)); })) return why("rows are dates");
       // every option, offscreen ones too: siblings of the rows
       let count = rows.length;
-      try { const par = rows[0].parentElement; if (par) { const sib = Array.prototype.filter.call(par.children, function (c) { return c.tagName === rows[0].tagName && !!(c.textContent || "").trim(); }).length; if (sib > count) count = sib; } } catch (_) {}
+      try { const par = rows[0].parentElement; if (par) { const sib = Array.prototype.filter.call(par.children, function (c) { return c.tagName === rows[0].tagName && !!(c.textContent || "").trim(); }).length; if (sib > count) count = sib;
+        // the row that is already chosen is often drawn differently (a check mark, another tag): it is still a value of the list
+        const kids = Array.prototype.filter.call(par.children, function (c) { const t = (c.textContent || "").trim(); return t && t.length <= 60 && !c.querySelector("input,textarea,select") && c.tagName !== "INPUT" && !/^(H[1-6]|HEADER|LABEL)$/.test(c.tagName); }).length;
+        if (kids > count && kids <= rows.length + 2) count = kids; } } catch (_) {}
       const info = { root: root, rows: rows, count: count, scroll: scrolls(root, rows), search: searchIn(root, host), type: listType(rows) };
       // not a floating layer: the view was REPLACED. That is a list page only when a picker opened it (its type, or what its rows are made of:
       // countries, dial codes, currencies); a "Next" that moved on to a screen of pills / links is just a click

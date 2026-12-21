@@ -99,3 +99,9 @@ Single source of truth for Onyx Browser capabilities and status.
 - Wheel pickers: the hidden-input date shortcut is skipped on Huawei and switched off after one failed write.
 - Data groups: a group named with a small typo of a script field ("referral code" vs "refferal code") serves that field; groups auto-picked for a script are saved when it is run, not only when Save is pressed.
 - Tabs: links opened from other apps no longer join the group of the tab last visited; single tabs reorder in the tab switcher (smaller merge zone).
+
+## Round 6 notes
+- Frames the document-start script cannot reach (about:srcdoc / about:blank written by script, with shadow DOM inside) get the recorder and executor placed by the parent page every 0.7 s (same-origin only).
+- Wheels moved by a CSS transform (Huawei) are driven by slow real finger drags from the first move; scripted touches are not probed on them.
+- A custom select whose caption sits in front of it ("Birth year") is typed from that caption; the year tapped in its list is not a second step.
+- A list that opens in the page flow right next to its trigger is a dropdown (grouped React/div selects). The row already chosen counts as a value of the list.

@@ -584,4 +584,45 @@ test("one-row country code picker: the pick adds no step of its own", async ({ o
   await fin(p, sim, [/./, "phone"]);
 });
 
+test("srcdoc iframe (no document-start script reaches it): the recorder is placed there and records its fields, shadow DOM included", async ({ open, sim }) => {
+  const p = await open("srcdocframe.html", { topOnly: true });
+  await p.wait(2200);
+  const fr = p.page.frames().find(x => x !== p.page.mainFrame());
+  need(fr, "no child frame");
+  await p.tap("#nick", fr); await p.page.keyboard.type("Sam"); await p.wait(500);
+  await fin(p, sim, ["nickname"]);
+});
+
+test("fydeos: the Birth year box is ONE dobYear step; the year tapped in its list adds nothing", async ({ open, sim }) => {
+  const p = await open("fydeyear.html");
+  await p.tap("#by"); await p.wait(500);
+  await p.page.evaluate(() => { const o = [...document.querySelectorAll("#pop .opt")].find(x => x.textContent === "2005"); o.scrollIntoView({ block: "center" }); });
+  await p.tap("#pop .opt:nth-child(6)"); await p.wait(500);
+  await p.tap("#em"); await p.page.keyboard.type("a@b.co"); await p.wait(500);
+  await fin(p, sim, ["dobYear", "email"]);
+});
+
+test("stepcampus: a country list with a search box stays a Country field; the row picked adds no value to the step", async ({ open, sim }) => {
+  const p = await open("countrysearch10.html");
+  await p.tap("#t"); await p.wait(500);
+  await p.tap("text=Japan"); await p.wait(700);
+  await fin(p, sim, ["country"]);
+});
+
+test("xqa: custom select with group headings is ONE choice step holding the option picked", async ({ open, sim }) => {
+  const p = await open("groupedselect.html");
+  await p.tap("#trg"); await p.wait(500);
+  await p.tap("text=Group 2, Option 1"); await p.wait(700);
+  await p.tap("#nt"); await p.page.keyboard.type("hi"); await p.wait(400);
+  await fin(p, sim, ["choice=Group 2, Option 1", /./]);
+});
+
+test("xqa: a custom select whose list opens IN the page flow (pushes content down) is one choice step", async ({ open, sim }) => {
+  const p = await open("inflowselect.html");
+  await p.tap("#trg"); await p.wait(500);
+  await p.tap("text=Another root option"); await p.wait(700);
+  await p.tap("#nt"); await p.page.keyboard.type("hi"); await p.wait(400);
+  await fin(p, sim, ["choice=Another root option", /./]);
+});
+
 run(T, process.argv[2]);

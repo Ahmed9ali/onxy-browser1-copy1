@@ -64,7 +64,7 @@ async function open(browser, port, sim, name, opts = {}) {
   const errors = []; page.on("pageerror", e => errors.push(String(e))); page.on("console", m => { if (m.type() === "error") errors.push(m.text()); if (opts.verbose || process.env.VERBOSE) console.log("   [page]", m.text().slice(0, 160)); });
   const origin = "http://127.0.0.1:" + port;
   await page.addInitScript(`window.AutomationBridge = { onElementRecorded: function (j) { try { fetch("${origin}/__event", { method: "POST", body: j, keepalive: true }); return true; } catch (e) { return false; } }, pendingSession: function (url) { try { var x = new XMLHttpRequest(); x.open("GET", "${origin}/__pending?url=" + encodeURIComponent(url), false); x.send(); return x.responseText || ""; } catch (e) { return ""; } } };`);
-  if (!opts.plain) await page.addInitScript(opts.exec ? EXEC : INJECT);
+  if (!opts.plain) { const code = opts.exec ? EXEC : INJECT; await page.addInitScript(opts.topOnly ? "if (window.top === window) {" + code + "\n}" : code); }   // topOnly: like the app, where about:srcdoc frames get no document-start script
   // the app polls the recorder: drain the top page's outbox, run each event through the engine, ack it
   let polling = true;
   const poll = (async () => {
