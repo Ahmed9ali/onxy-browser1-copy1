@@ -137,7 +137,13 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       const widget = role === "combobox" || role === "listbox" || hp === "listbox" || hp === "true";
       if (isTextBox(el)) {
         const host = controlOf(el);
-        if (!(el.readOnly || widget || (host && host !== el) || /^(list|both)$/.test(el.getAttribute("aria-autocomplete") || "") || el.getAttribute("inputmode") === "none")) return false;
+        // v46: ...or an input that says it is a select: "Please select..." / "Choose..." as placeholder or value, or a select-like wrapper class
+        let selLike = false;
+        try {
+          selLike = /^(please\s+)?(select|choose|pick)\b/i.test(String(el.placeholder || el.value || "").trim());
+          if (!selLike) { let q = el; for (let k = 0; k < 3 && q && !selLike; k++, q = q.parentElement) selLike = /(^|[\s_-])(mbsc|select|dropdown|combobox|multiselect|picker)/i.test(tokensOf(q).join(" ")); }
+        } catch (_) {}
+        if (!(el.readOnly || widget || selLike || (host && host !== el) || /^(list|both)$/.test(el.getAttribute("aria-autocomplete") || "") || el.getAttribute("inputmode") === "none")) return false;
       }
       if (!widget) {
         const sig = [el, el.parentElement].filter(Boolean).map(function (n) { return tokensOf(n).join(" ") + " " + (n.getAttribute("aria-label") || ""); }).join(" ").toLowerCase();
@@ -306,6 +312,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       // countries, dial codes, currencies); a "Next" that moved on to a screen of pills / links is just a click
       if (!ctx.page && !real && !pickerLike(host, ctx.pickerType) && !PICKER_TYPES.test(info.type || "")) return why("the view was replaced by ordinary content, not a list of values");
       info.short = isShort(info, ctx.pickerType);
+      try { info.sheet = sheetRootOf(root, host); } catch (_) {}
       return info;
     } catch (e) { return why("error " + e); }
   }
@@ -364,6 +371,17 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   }
   // v45: picker sheets with a Cancel / Set header (Mobiscroll, Framework7, iOS style drums): the rows are drum items the row finder rejects
   const SHEET_ACTION = /^(cancel|set|done|ok|apply|close|clear|confirm|save)$/i;
+  // v46: the layer around a list that also holds its Cancel / Set / Done buttons (the drum is only a part of the sheet)
+  function sheetRootOf(root, host) {
+    let q = root.parentElement;
+    for (let k = 0; k < 8 && q && q !== document.body && q !== document.documentElement; k++, q = q.parentElement) {
+      if (host && q.contains(host)) return null;
+      const acts = new Set();
+      Array.prototype.forEach.call(q.querySelectorAll("button,a,[role=button],span,div"), function (b) { if (b.children.length > 1) return; const t = rowText(b); if (t && t.length <= 8 && SHEET_ACTION.test(t)) acts.add(t.toLowerCase()); });
+      if (acts.size >= 2) return q;
+    }
+    return null;
+  }
   function sheetInfo(root, ctx) {
     try {
       const rr = root.getBoundingClientRect();
@@ -693,10 +711,20 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   // who does this tap belong to? "popup" (inside the open list), "host" (the control again), or null (outside: not ours)
   Session.prototype.owner = function (path) {
     if (this.dead) return null;
-    for (let i = 0; i < path.length; i++) {
+    // v46: the list is drawn INSIDE the control's own wrapper (<div class=relative> holding the box and the list): a tap on a row is a tap in the
+    // popup, not on "the dropdown control again". The popup root (and the sheet around a Cancel / Set picker) wins over the host.
+    let inPopup = false;
+    try {
+      if (this.state === "open" && this.info && !this.o.page) {
+        const roots = [this.info.root, this.info.sheet].filter(function (x) { return !!x && x.isConnected; });
+        for (let i = 0; i < path.length && !inPopup; i++) for (let k = 0; k < roots.length; k++) if (path[i] === roots[k] || roots[k].contains(path[i])) { inPopup = !(roots[k].contains(this.host)); break; }
+      }
+    } catch (_) {}
+    if (!inPopup) for (let i = 0; i < path.length; i++) {
       const n = path[i];
       if (n === this.host || (this.host.contains && this.host.contains(n)) || controlOf(n) === this.host) return "host";
     }
+    if (inPopup) return "popup";
     if (this.o.native) return null;
     if (this.state === "arming") {
       // the popup may have opened since the last look

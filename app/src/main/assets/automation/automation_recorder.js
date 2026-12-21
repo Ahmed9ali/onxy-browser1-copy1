@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v45";
+  const VERSION = "v46";
   const DEBUG = true;
 
   function log() {
@@ -1729,6 +1729,13 @@
             }
           }
         } catch (_) {}
+      }
+      // v46: a tap on the CAPTION of a box that is not on screen ("Referral Code (Optional) v": the caption is a label of the collapsed box) opens the
+      // box, it is not a tap on the box: the click on the caption is the step, the box becomes the next one when it is tapped
+      if (src !== "focusin" && actual && isTextField(actual) && !path.slice(0, 8).some(function (n) { return n === actual; }) && !inputOnScreen(actual)) {
+        rememberPlainTap(path);
+        ignore("IGNORED (" + src + "): a tap on the caption of a box that is not on screen: it opens the box (" + describe(path[0]) + ")", path[0]);
+        return;
       }
       if (actual && isSearchBox(actual) && (SESSION || pickerTappedRecently() || (RECENT && Date.now() - RECENT.t < 90000))) { ignore("IGNORED (" + src + "): the search box of the list a picker just opened", actual); return; }
       if (!actual) { if (src !== "focusin") rememberPlainTap(path); ignore("IGNORED (" + src + "): no interactive target, tapped " + describe(path[0]), path[0]); return; }

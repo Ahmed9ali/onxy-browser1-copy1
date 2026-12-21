@@ -321,6 +321,8 @@
     walk(document, 0);
     return out;
   }
+  // v46: replay log lines (adb logcat | grep WebConsole)
+  function wlog() { try { console.log("WebConsole: [run] " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
   function findElement(p) {
     var inShadow = String(p.css || "").indexOf(" >>> ") >= 0;
     var tries = [
@@ -1877,6 +1879,7 @@
       var cn = (haveCenter && (s.marked || W.lineY != null)) ? s.center.n : (s.header !== null ? s.header : (haveCenter ? s.center.n : null));
       if (cn === null) return { ok: false, err: "the wheel shows no readable items" };
       var need = dp.n - cn;
+      wlog("wheel", dp.kind, "want=" + dp.n, "cn=" + cn, "header=" + (s.header === null ? "-" : s.header), "centre=" + (haveCenter ? s.center.n : "-"), "marked=" + !!s.marked, "lineY=" + (W.lineY == null ? "-" : Math.round(W.lineY)), "hdrDead=" + !!W.hdrDead, "fam=" + g.__ddgFam, "swipes=" + W.swipes, "rounds=" + W.rounds, "snap=" + (W.snap || 0));
       if (need !== 0 && (!W.hiddenTried || (W.cyc >= 3 && W.hiddenTried === true))) {
         W.hiddenTried = W.hiddenTried ? 2 : true;
         if (await trySetHiddenDate(col, p, dp)) { await sleep(150); continue; }
@@ -1885,7 +1888,9 @@
         // the value must still be right a moment later (a wheel can settle back)
         await sleep(350);
         var s3 = wheelState(col, dp.kind), h3 = headerPart(col, dp.kind);
-        var c3 = (s3.center && (s3.marked || W.lineY != null)) ? s3.center.n : (h3 !== null ? h3 : (s3.center ? s3.center.n : null));
+        // v46: judged exactly as cn was: a date text that stopped following the wheel (hdrDead) is not a read-out. Judging it by h3 here made the
+        // step loop until its deadline with the picture right and the page still on the old year (Huawei).
+        var c3 = (s3.center && (s3.marked || W.lineY != null)) ? s3.center.n : ((!W.hdrDead && h3 !== null) ? h3 : (s3.center ? s3.center.n : null));
         if (c3 === dp.n) {
           // v45: the picture is right but the column has no highlighted row (a drag that ended between two rows) and the page's date text
           // still has the old value: a real tap on the row on the line, then a small real drag, make the page pick it. At most once each.
@@ -2286,6 +2291,7 @@
     } catch (_) { return false; }
   }
   async function fill(p) {
+    wlog("fill", String(p.type || p.looksLike || ""), "label=" + String((p.hints && p.hints[0]) || p.displayLabel || ""), "wanted=" + String(p.wanted == null ? "" : p.wanted).slice(0, 40));
     var started = Date.now(), el = null;
     // v39: the 2nd, 3rd... pick of a multi-choice: the control changed after the first pick (a chip took the place of the placeholder,
     // the search box lost its attributes), so what was recorded no longer finds it. It is the control the first pick used.
