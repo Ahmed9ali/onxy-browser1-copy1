@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v33";
+  const VERSION = "v45";
   const DEBUG = true;
 
   function log() {
@@ -202,6 +202,14 @@
       }
     } catch (_) {}
     return false;
+  }
+  // v45: the search box of a list (placeholder / label / name says search, filter, find): part of the list, never a step
+  function isSearchBox(n) {
+    try {
+      if (!n || n.nodeType !== 1 || !/^(INPUT|TEXTAREA)$/.test(n.tagName)) return false;
+      if ((n.type || "").toLowerCase() === "search" || (n.getAttribute("role") || "").toLowerCase() === "searchbox") return true;
+      return /\b(search|filter|find)\b/i.test([n.placeholder, n.getAttribute("aria-label"), n.name, n.id].join(" "));
+    } catch (_) { return false; }
   }
   let FRAMEPICK = null;   // top document: the last country / code picker captured from a child frame {fh, t}
   function startSession(el, meta, opts) {
@@ -1541,18 +1549,29 @@
         if (t.length > 70) break;
         if (q.hasAttribute("aria-expanded") || /^(summary|button)$/i.test(q.tagName) || q.getAttribute("role") === "button" || (t && getComputedStyle(q).cursor === "pointer")) { el = q; if (q.hasAttribute("aria-expanded")) break; }
       }
+      if (!el) {   // v45: no pointer cursor / aria on the page's toggle: the nearest short text around the tap
+        for (let q = path[0], d = 0; q && d < 4 && q !== document.body; d++, q = q.parentElement) {
+          const t = (q.innerText || q.textContent || "").replace(/\s+/g, " ").trim();
+          if (t && t.length <= 70 && !q.querySelector("input,textarea,select")) el = q; else if (t.length > 70) break;
+        }
+      }
       if (!el) return;
       const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
       if (!text) return;
+      // v45: "on screen" means a finger could hit it: a box clipped away by a collapsed section (max-height 0) is laid out but not visible
       const vis = new WeakSet(), all = document.querySelectorAll("input,textarea,select");
-      for (let i = 0; i < all.length && i < 400; i++) { const r = all[i].getBoundingClientRect(); if (r.width > 0 && r.height > 0) vis.add(all[i]); }
+      for (let i = 0; i < all.length && i < 400; i++) { if (inputOnScreen(all[i])) vis.add(all[i]); }
       plainTap = { el: el, t: Date.now(), text: text, vis: vis };
     } catch (_) {}
   }
   function openerStepFor(field) {
     try {
       const tp = plainTap; plainTap = null;
-      if (!tp || Date.now() - tp.t > 30000 || !tp.el.isConnected || tp.vis.has(field) || !isTextField(field)) return;
+      if (!tp || Date.now() - tp.t > 30000 || !tp.el.isConnected || !isTextField(field)) return;
+      // v45: the tapped text IS the box's own caption ("Referral Code (Optional)"): it opened it, whatever the box looked like before
+      const cap = function (s) { return String(s || "").toLowerCase().replace(/\(.*?\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim(); };
+      const sameName = cap(tp.text) && [field.placeholder, field.getAttribute("aria-label"), field.name].some(function (x) { return cap(x) && (cap(x) === cap(tp.text) || cap(x).indexOf(cap(tp.text)) === 0 || cap(tp.text).indexOf(cap(x)) === 0); });
+      if (tp.vis.has(field) && !sameName) return;
       const a = tp.el.getBoundingClientRect(), b = field.getBoundingClientRect();
       if (Math.abs(b.top - a.bottom) > 600 && Math.abs(a.top - b.bottom) > 600) return;
       const label = shortCaption(getLabel(tp.el) || tp.text, tp.el) || "Section";
@@ -1619,7 +1638,7 @@
         }
         // v42: the section a tap just opened focuses its own box: that box is the next step (the opener click is recorded before it)
         // v44: ...but NOT the search box of a country / code / state list that the picker tap just opened (mrd.com): that box is part of the list
-        const pickerJustTapped = (PICKTAP && Date.now() - PICKTAP < 5000) || !!SESSION || !!(RECENT && Date.now() - RECENT.t < 5000);
+        const pickerJustTapped = pickerTappedRecently() || !!SESSION || !!(RECENT && Date.now() - RECENT.t < 90000) || isSearchBox(ft);
         if (!inside && !pickerJustTapped && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
         if (!inside) { S.ignored++; log("IGNORED (focusin): focus not caused by a tap on it"); return; }
       }
@@ -1711,6 +1730,7 @@
           }
         } catch (_) {}
       }
+      if (actual && isSearchBox(actual) && (SESSION || pickerTappedRecently() || (RECENT && Date.now() - RECENT.t < 90000))) { ignore("IGNORED (" + src + "): the search box of the list a picker just opened", actual); return; }
       if (!actual) { if (src !== "focusin") rememberPlainTap(path); ignore("IGNORED (" + src + "): no interactive target, tapped " + describe(path[0]), path[0]); return; }
       // Hidden / not-visible / grayed fields ARE recorded: the replay gives them a value and enables them. Only a plain
       // <input type=hidden> (no field a person could fill) and elements that are gone are skipped.
@@ -1931,7 +1951,7 @@
       S.lastCap = { el: actual, t: Date.now(), fid: fidNow };
       S.captured++;
       if (!wheel && /^(country|countrycode|currency|state|city)$/i.test(String(inferredType || ""))) markPickerTap();
-      log("CAPTURED (" + src + "):", tag, payload.displayLabel);
+      log("CAPTURED (" + src + "):", tag, payload.displayLabel, "| type=" + inferredType, "kind=" + kind, "| session=" + (SESSION ? SESSION.state : "none"), "recent=" + (RECENT ? Math.round((Date.now() - RECENT.t) / 1000) + "s" : "none"), "pick=" + (pickerTappedRecently() ? "yes" : "no"), "| target=" + describe(path[0]));
       if (!wheel && kind === "Field" && plainTap) openerStepFor(actual);
       payload.seq = ++S.seq;
       S.pending.set(payload.seq, { el: actual, label: payload.displayLabel || tag });

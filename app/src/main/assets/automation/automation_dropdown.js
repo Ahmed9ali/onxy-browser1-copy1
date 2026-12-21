@@ -281,12 +281,14 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       const floating = ctx.page || real || covers(root);
       if (!floating) return why("not a floating layer");
       if (!ctx.page && !real && textFields(root).length >= 2) return why("a form view (several text fields), not a list");
-      const rows = rowsOf(root, host);
+      let rows = rowsOf(root, host);
+      // v45: a list with group headings splits into small groups of rows (xqa.io: 2 + 2 + 1): the options by role / class are the rows
+      try { const op = optionsOf(root); if (op.length > rows.length && op.length >= 3) rows = op; } catch (_) {}
       // a country-code picker that offers ONE country (+27 only) is still a list of values: one row is accepted when the opener is a
       // picker and the row itself reads as a country / dial code
       const lone = rows.length === 1 && !!ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType)) && PICKER_TYPES.test(listType(rows) || "");
       if (rows.length < 2 && !lone) return why("fewer than 2 rows (" + rows.length + ")");
-      if (rows.length === 2 && !(ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType)))) return why("2 rows but the opener is not a drop-down");
+      if (rows.length === 2 && !(ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType))) && !(host && openerLooksLikeSelect(host))) return why("2 rows but the opener is not a drop-down");
       if (rows.length === 2 && rows.every(function (r) { return r.tagName === "BUTTON"; })) return why("2 buttons (a dialog)");
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return why("menu items");
       let tl = 0; rows.forEach(function (r) { tl += rowText(r).length; });
@@ -337,6 +339,65 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     }
     return null;
   }
+
+  // v45: the options of a list, by role / class, leaf boxes only
+  function optionsOf(root) {
+    const out = [];
+    const all = root.querySelectorAll('[role=option],[role=menuitemradio],[class*="option" i],[class*="select-item" i],[class*="dropdown-item" i]');
+    for (let i = 0; i < all.length && i < 400; i++) {
+      const n = all[i];
+      if (n.querySelector('[role=option],[class*="option" i]')) continue;
+      const t = rowText(n);
+      if (!t || t.length > 60 || !visible(n)) continue;
+      if (n.querySelector("input[type=text],input[type=search],textarea,select")) continue;
+      out.push(n);
+    }
+    return out;
+  }
+  // v45: a control that looks like a select: a "Select ..." text, a caret, aria-haspopup / aria-expanded
+  function openerLooksLikeSelect(host) {
+    try {
+      if (host.getAttribute("aria-haspopup") || host.hasAttribute("aria-expanded") || /^(combobox|listbox|button)$/i.test(host.getAttribute("role") || "")) return true;
+      if (PLACEHOLDER_RX.test(rowText(host))) return true;
+      return !!host.querySelector("svg,i,[class*=caret i],[class*=arrow i],[class*=chevron i]");
+    } catch (_) { return false; }
+  }
+  // v45: picker sheets with a Cancel / Set header (Mobiscroll, Framework7, iOS style drums): the rows are drum items the row finder rejects
+  const SHEET_ACTION = /^(cancel|set|done|ok|apply|close|clear|confirm|save)$/i;
+  function sheetInfo(root, ctx) {
+    try {
+      const rr = root.getBoundingClientRect();
+      if (rr.height < 100 || rr.width < (window.innerWidth || 360) * 0.6) return null;
+      const acts = new Set();
+      Array.prototype.forEach.call(root.querySelectorAll("button,a,[role=button],span,div,li"), function (b) {
+        if (b.children.length > 1) return;
+        const t = rowText(b); if (t && t.length <= 8 && SHEET_ACTION.test(t)) acts.add(t.toLowerCase());
+      });
+      if (acts.size < 2) return null;
+      const groups = new Map();
+      const leaves = root.querySelectorAll("*");
+      for (let i = 0; i < leaves.length && i < 3000; i++) {
+        const n = leaves[i];
+        if (n.children.length > 2) continue;
+        const t = rowText(n);
+        if (!t || t.length > 60 || SHEET_ACTION.test(t)) continue;
+        let q = n;
+        for (let k = 0; k < 4 && q.parentElement && q.parentElement !== root && q.parentElement.children.length < 3; k++) q = q.parentElement;
+        const par = q.parentElement; if (!par) continue;
+        if (!groups.has(par)) groups.set(par, new Set());
+        groups.get(par).add(q);
+      }
+      let best = null;
+      groups.forEach(function (set) { if (!best || set.size > best.size) best = set; });
+      if (!best || best.size < 3) return null;
+      const rows = Array.from(best).filter(function (q) { return !!rowText(q) && !SHEET_ACTION.test(rowText(q)); });
+      if (rows.length < 3) return null;
+      const info = { root: root, rows: rows, count: rows.length, scroll: true, search: null, type: listType(rows) };
+      info.short = isShort(info, ctx && ctx.pickerType);
+      if (ctx && ctx.log) ctx.log("POPUP via picker-sheet fallback (" + Array.from(acts).join("/") + "): rows=" + rows.length + " short=" + info.short);
+      return info;
+    } catch (_) { return null; }
+  }
   // popups on screen now: floating layers (fixed / absolute / dialog / listbox) that qualify, best first
   function scanPopups(ctx) {
     const found = [];
@@ -353,6 +414,18 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
         if (inf && !seen.has(inf.root)) { seen.add(inf.root); found.push(inf); }
       }
     } catch (_) {}
+    if (!found.length && ctx.host) {
+      try {
+        const all2 = document.body.querySelectorAll("*");
+        for (let i = 0; i < all2.length && i < 6000; i++) {
+          const el = all2[i];
+          if (el === ctx.host || (el.contains(ctx.host) && visible(ctx.host))) continue;
+          const p2 = getComputedStyle(el).position;
+          if (!(p2 === "fixed" || p2 === "absolute") || el.children.length < 2 || !visible(el)) continue;
+          const si = sheetInfo(el, ctx); if (si) { found.push(si); break; }
+        }
+      } catch (_) {}
+    }
     // a list opens next to the control that opened it (or covers the screen); a banner of links somewhere else never wins by row count
     const hr = (function () { try { return ctx.host && ctx.host.isConnected && visible(ctx.host) ? ctx.host.getBoundingClientRect() : null; } catch (_) { return null; } })();
     const gap = function (inf) {
@@ -366,6 +439,22 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     found.forEach(function (inf) { inf.near = gap(inf) <= 80; });
     found.sort(function (a, b) { return (b.near ? 1 : 0) - (a.near ? 1 : 0) || b.rows.length - a.rows.length; });
     return found;
+  }
+
+  // v45: for the log: why each floating layer on screen was NOT taken as the popup (the scan itself is quiet)
+  function explainPopups(ctx) {
+    try {
+      let n = 0;
+      const all = document.body.querySelectorAll("*");
+      for (let i = 0; i < all.length && i < 6000 && n < 12; i++) {
+        const el = all[i];
+        if (ctx.host && (el === ctx.host || (el.contains(ctx.host) && visible(ctx.host)))) continue;
+        const p = getComputedStyle(el).position;
+        if (!(p === "fixed" || p === "absolute" || p === "sticky") || el.children.length < 2 || !visible(el)) continue;
+        n++; popupInfo(el, Object.assign({}, ctx, { quiet: false }));
+      }
+      if (!n && ctx.log) ctx.log("POPUP explain: no visible fixed / absolute layer with 2+ children on the page");
+    } catch (_) {}
   }
 
   function pickerLike(host, type) {
@@ -497,6 +586,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
         if (sib && sib.tagName === "SELECT" && sib.multiple) return true;
       }
       if (host && host.tagName === "SELECT") return !!host.multiple;
+      try { if (host && /multi[\s_-]?select/i.test(String(host.className && host.className.baseVal != null ? host.className.baseVal : host.className || "") + " " + (host.innerText || "").slice(0, 60))) return true; } catch (_) {}
       const rows = (info && info.rows) || [];
       if (rows.some(function (r) { return !!(r.querySelector && r.querySelector("input[type=checkbox],[role=checkbox]")) || r.getAttribute("role") === "menuitemcheckbox"; })) return true;
       const on = rows.filter(function (r) { return r.getAttribute("aria-selected") === "true" || r.getAttribute("aria-checked") === "true"; });
@@ -521,7 +611,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     this._probe = function () { if (!self.dead) self.probe(); };
     try { this.obs = new MutationObserver(function () { clearTimeout(self._deb); self._deb = setTimeout(self._probe, 60); }); this.obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-expanded", "open"] }); } catch (_) {}
     [0, 120, 450, 1100].forEach(function (ms) { self.timers.push(setTimeout(self._probe, ms)); });
-    this.timers.push(setTimeout(function () { if (!self.dead && self.state === "arming") self.end("no popup opened: an ordinary click"); }, o.page ? 2600 : SESSION_ARM_MS));
+    this.timers.push(setTimeout(function () { if (!self.dead && self.state === "arming") { explainPopups(self.ctx); self.end("no popup opened: an ordinary click"); } }, o.page ? 2600 : SESSION_ARM_MS));
     this.timers.push(setTimeout(function () { if (!self.dead) self.end("timeout"); }, SESSION_MAX_MS));
     if (o.info) this._adopt(o.info);   // revived from a tap on a list the scan never adopted
   }

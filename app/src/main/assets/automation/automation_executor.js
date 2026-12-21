@@ -1886,7 +1886,19 @@
         await sleep(350);
         var s3 = wheelState(col, dp.kind), h3 = headerPart(col, dp.kind);
         var c3 = (s3.center && (s3.marked || W.lineY != null)) ? s3.center.n : (h3 !== null ? h3 : (s3.center ? s3.center.n : null));
-        if (c3 === dp.n) { g.__ddgWheel = null; return { ok: true, via: "wheel" }; }
+        if (c3 === dp.n) {
+          // v45: the picture is right but the column has no highlighted row (a drag that ended between two rows) and the page's date text
+          // still has the old value: a real tap on the row on the line, then a small real drag, make the page pick it. At most once each.
+          if (!s3.marked && h3 !== null && h3 !== dp.n && s3.center && s3.center.el && (W.snap || 0) < 2) {
+            W.snap = (W.snap || 0) + 1;
+            if (W.snap === 1) return { ok: false, stage: "wheel", err: "wheel needs a real tap", native: nativeInfo(s3.center.el, null, null, null, null, true) };
+            var crS = col.getBoundingClientRect(), rcS = s3.center.el.getBoundingClientRect(), natS = nativeInfo(col, null, null, null, null, true);
+            var yS = rcS.top + rcS.height / 2, dS = Math.max(8, (W.rowH || rcS.height || 40) * 0.3);
+            lockPage(true);
+            return { ok: false, stage: "wheel", err: "wheel needs a drag", swipe: { x: crS.left + crS.width / 2, y: yS, y2: yS - dS, dpr: natS.dpr, vx: natS.vx, vy: natS.vy, vs: natS.vs } };
+          }
+          g.__ddgWheel = null; return { ok: true, via: "wheel" };
+        }
         continue;
       }
       W.rounds++;
