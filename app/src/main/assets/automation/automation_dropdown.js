@@ -289,7 +289,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (!ctx.page && !real && textFields(root).length >= 2) return why("a form view (several text fields), not a list");
       let rows = rowsOf(root, host);
       // v45: a list with group headings splits into small groups of rows (xqa.io: 2 + 2 + 1): the options by role / class are the rows
-      try { const op = optionsOf(root); if (op.length > rows.length && op.length >= 3) rows = op; } catch (_) {}
+      try { if (rows.length < 6) { const op = optionsOf(root); if (op.length > rows.length && op.length >= 3) rows = op; } } catch (_) {}
       // a country-code picker that offers ONE country (+27 only) is still a list of values: one row is accepted when the opener is a
       // picker and the row itself reads as a country / dial code
       const lone = rows.length === 1 && !!ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType)) && PICKER_TYPES.test(listType(rows) || "");
@@ -433,14 +433,26 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       }
     } catch (_) {}
     if (!found.length && ctx.host) {
+      // v47: start from the few Cancel / Set / Done buttons and climb to the layer that holds them (the old scan asked the style of every
+      // element on the page, again and again while a run waited for a list: a freeze on big pages). At most once per 400 ms.
       try {
-        const all2 = document.body.querySelectorAll("*");
-        for (let i = 0; i < all2.length && i < 6000; i++) {
-          const el = all2[i];
-          if (el === ctx.host || (el.contains(ctx.host) && visible(ctx.host))) continue;
-          const p2 = getComputedStyle(el).position;
-          if (!(p2 === "fixed" || p2 === "absolute") || el.children.length < 2 || !visible(el)) continue;
-          const si = sheetInfo(el, ctx); if (si) { found.push(si); break; }
+        const nowT = Date.now();
+        if (!(window.__ddgSheetAt && nowT - window.__ddgSheetAt < 400)) {
+          window.__ddgSheetAt = nowT;
+          const btns = document.body.querySelectorAll("button,a,[role=button]");
+          const seen = new Set();
+          for (let i = 0; i < btns.length && i < 400 && !found.length; i++) {
+            const b = btns[i];
+            const t = b.children.length > 1 ? "" : rowText(b);
+            if (!t || t.length > 8 || !SHEET_ACTION.test(t)) continue;
+            let q = b.parentElement;
+            for (let k = 0; k < 8 && q && q !== document.body; k++, q = q.parentElement) {
+              if (seen.has(q)) break; seen.add(q);
+              if (q === ctx.host || q.contains(ctx.host)) break;
+              const p2 = getComputedStyle(q).position;
+              if ((p2 === "fixed" || p2 === "absolute") && visible(q)) { const si = sheetInfo(q, ctx); if (si) { found.push(si); } break; }
+            }
+          }
         }
       } catch (_) {}
     }
@@ -464,7 +476,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     try {
       let n = 0;
       const all = document.body.querySelectorAll("*");
-      for (let i = 0; i < all.length && i < 6000 && n < 12; i++) {
+      for (let i = 0; i < all.length && i < 2500 && n < 12; i++) {
         const el = all[i];
         if (ctx.host && (el === ctx.host || (el.contains(ctx.host) && visible(ctx.host)))) continue;
         const p = getComputedStyle(el).position;

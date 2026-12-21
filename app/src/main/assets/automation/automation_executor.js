@@ -2270,11 +2270,11 @@
       if (!hints.length) return false;
       var all = document.querySelectorAll("button,summary,a,label,p,span,div,h2,h3,h4,li,[role=button],[aria-expanded]");
       var best = null, bestScore = 0;
-      for (var i = 0; i < all.length && i < 3000; i++) {
+      for (var i = 0; i < all.length && i < 1500; i++) {
         var n = all[i];
         if (__revealed && __revealed.has(n)) continue;
         if (n.children && n.children.length > 4) continue;
-        var raw = (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim();
+        var raw = (n.textContent || "").replace(/\s+/g, " ").trim();
         if (!raw || raw.length > 70) continue;
         var t = clean(raw), score = 0;
         for (var h = 0; h < hints.length; h++) if (t === hints[h]) score = Math.max(score, 3); else if (t.indexOf(hints[h]) === 0 || hints[h].indexOf(t) === 0 && t.length >= 4) score = Math.max(score, 2);

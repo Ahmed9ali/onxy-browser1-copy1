@@ -513,8 +513,27 @@ object AutomationEngine {
         _dataExhaustedState.postValue(false)
 
         automationJob?.cancel()
+        resumePoint = null
         automationJob = scope.launch { runScriptExecution(script, config, navigateFirstCycle = true) }
     }
+
+    /**
+     * Where a paused run stood. Pause cancels the coroutine; Resume continues from the step that was interrupted, with the SAME data
+     * entry (it is ticked as used only when the cycle ends) and without reloading the page. Without this, Resume started the script
+     * again from step 1 and took the next entry of the dataset.
+     */
+    private data class ResumePoint(
+        val script: AutomationScript,
+        val stepIdx: Int,
+        val segmentStart: Int,
+        val activeProfile: ActiveAutomationProfile,
+        val defaultProfile: ActiveAutomationProfile?,
+        val typedText: List<Pair<Int, String>>,
+        val loopPass: Map<String, Int>,
+        val skippedSteps: Int,
+        val reloadRecoveries: Int,
+    )
+    @Volatile private var resumePoint: ResumePoint? = null
 
     fun pauseAutomation() {
         automationJob?.cancel()
@@ -529,13 +548,16 @@ object AutomationEngine {
         updateState(AutomationState.NAVIGATING)
         automationJob?.cancel()
         currentWebView?.get()?.evaluateJavascript("try { window.__automation_active = true; } catch(_) {}", null)
+        val rp = resumePoint?.takeIf { it.script.id == config.script?.id }
+        Log.d(TAG, "resumeAutomation: " + (if (rp != null) "continuing at step ${rp.stepIdx + 1}" else "no resume point, starting over"))
         automationJob = scope.launch {
-            if (config.script != null) runScriptExecution(config.script, config, navigateFirstCycle = false)
+            if (config.script != null) runScriptExecution(config.script, config, navigateFirstCycle = false, resume = rp)
             else runAutomationLoop(config, navigateFirstCycle = false)
         }
     }
 
     fun stopAutomation() {
+        resumePoint = null
         Log.d(TAG, "stopAutomation")
         automationJob?.cancel()
         removeExecutorScript()
@@ -565,6 +587,7 @@ object AutomationEngine {
         _dataExhaustedState.postValue(false)
         if (choice == "repeat_same") {
             config.groupNames.forEach { VaultRepository.resetUsed(it) }
+            resumePoint = null
             updateState(AutomationState.NAVIGATING)
             automationJob?.cancel()
             currentWebView?.get()?.evaluateJavascript("try { window.__automation_active = true; } catch(_) {}", null)
@@ -917,8 +940,10 @@ object AutomationEngine {
         script: AutomationScript,
         config: AutomationConfig,
         navigateFirstCycle: Boolean = true,
+        resume: ResumePoint? = null,
     ) {
-        runSkipNotes.clear()
+        if (resume == null) runSkipNotes.clear()
+        var pendingResume = resume
         val webView = currentWebView?.get() ?: run {
             Log.e(TAG, "runScriptExecution: webView is null")
             return
@@ -931,9 +956,12 @@ object AutomationEngine {
         Log.d(TAG, "runScriptExecution: script=${script.name}, steps=${script.steps.size}, target=${config.targetRepeatCount}, navigateFirstCycle=$navigateFirstCycle")
 
         while (completed < config.targetRepeatCount && scope.isActive) {
-            recentFilled.clear()
-            filledByBase.clear()
-            generatedDobs.clear()
+            val rp = pendingResume; pendingResume = null
+            if (rp == null) {
+                recentFilled.clear()
+                filledByBase.clear()
+                generatedDobs.clear()
+            }
             // fields of the same type on one page (two dates of birth...) each need their own value
             // The 2nd one gets its own data pool: "dob", "dob2", "dob3"...
             val needs = mutableMapOf<String, Int>()
@@ -952,7 +980,8 @@ object AutomationEngine {
                 if (!CONFIRM_OF.containsKey(base)) needs[pool] = 1   // a confirm box repeats its e-mail / phone / password: no data of its own
             }
             // a script with nothing to type from a dataset (only choices / clicks) runs with an empty profile
-            val firstProfile = if (needs.isEmpty()) VaultRepository.acquireMergedProfile(config.groupNames, config.mode, needs)
+            val firstProfile = if (rp != null) rp.activeProfile
+            else if (needs.isEmpty()) VaultRepository.acquireMergedProfile(config.groupNames, config.mode, needs)
                 ?: ActiveAutomationProfile(consumed = emptyMap(), fields = emptyMap())
             else VaultRepository.acquireMergedProfile(config.groupNames, config.mode, needs)
             if (firstProfile == null) {
@@ -964,14 +993,18 @@ object AutomationEngine {
 
             var activeProfile: ActiveAutomationProfile = firstProfile
 
-            val defaultProfile = if (!config.defaultGroupName.isNullOrBlank() && !config.groupNames.contains(config.defaultGroupName)) {
+            val defaultProfile = if (rp != null) rp.defaultProfile
+            else if (!config.defaultGroupName.isNullOrBlank() && !config.groupNames.contains(config.defaultGroupName)) {
                 VaultRepository.acquireMergedProfile(listOf(config.defaultGroupName), "default", needs)
             } else activeProfile
 
             updateState(AutomationState.NAVIGATING)
-            updateStatus("Loading ${script.url}...")
-            markDoc(webView)
-            val loadedNew = ensureOnUrl(webView, script.url, forceReload = !isFirst || navigateFirstCycle || needsFrames)
+            // Resume: the page is where the run left it; never reload it (the typed values would be lost)
+            val loadedNew = if (rp != null) false else {
+                updateStatus("Loading ${script.url}...")
+                markDoc(webView)
+                ensureOnUrl(webView, script.url, forceReload = !isFirst || navigateFirstCycle || needsFrames)
+            }
             isFirst = false
             if (loadedNew) {
                 // wait until the NEW document has replaced the old one before judging "ready"
@@ -984,12 +1017,12 @@ object AutomationEngine {
             markDoc(webView)
 
             var lastError = ""
-            var skippedSteps = 0
-            var stepIdx = 0
-            var segmentStart = 0       // first step since the last navigation: replayed if the page reloads under us
-            var reloadRecoveries = 0
-            val typedText = ArrayList<Pair<Int, String>>()   // text boxes typed this pass (a country pick may wipe them)
-            val loopPass = HashMap<String, Int>()   // loop step id -> passes of its block already done this cycle
+            var skippedSteps = rp?.skippedSteps ?: 0
+            var stepIdx = rp?.stepIdx ?: 0
+            var segmentStart = rp?.segmentStart ?: 0       // first step since the last navigation: replayed if the page reloads under us
+            var reloadRecoveries = rp?.reloadRecoveries ?: 0
+            val typedText = ArrayList<Pair<Int, String>>(rp?.typedText ?: emptyList())   // text boxes typed this pass (a country pick may wipe them)
+            val loopPass = HashMap<String, Int>(rp?.loopPass ?: emptyMap())   // loop step id -> passes of its block already done this cycle
             var loopJumpTo = -1
 
             while (stepIdx < script.steps.size) {
@@ -999,6 +1032,8 @@ object AutomationEngine {
                     Log.d(TAG, "runScriptExecution: scope cancelled at step $stepIdx")
                     return
                 }
+                // where a Pause would leave us: this step is redone on Resume
+                resumePoint = ResumePoint(script, stepIdx, segmentStart, activeProfile, defaultProfile, ArrayList(typedText), HashMap(loopPass), skippedSteps, reloadRecoveries)
                 if (step.kind == StepKind.Field || step.kind == StepKind.ClickNext) {
                     if (!docAlive(webView)) {
                         // the page reloaded / navigated by itself: whatever was typed into the old page is gone
@@ -1186,6 +1221,7 @@ object AutomationEngine {
                     }
 
                     StepKind.CaptchaWait -> {
+                        resumePoint = resumePoint?.copy(stepIdx = stepIdx + 1)   // after the person solved it: carry on with the NEXT step
                         _captchaState.postValue(true)
                         updateState(AutomationState.WAITING_CAPTCHA_HUMAN)
                         return
@@ -1243,6 +1279,7 @@ object AutomationEngine {
                 stepIdx = if (loopJumpTo >= 0) loopJumpTo else stepIdx + 1
             }
 
+            resumePoint = null
             VaultRepository.markProfileUsed(activeProfile)
             completed++
             hudCompleted = completed
