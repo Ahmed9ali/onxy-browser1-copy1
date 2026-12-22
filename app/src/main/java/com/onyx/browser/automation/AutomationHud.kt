@@ -511,7 +511,10 @@ private fun HudRunningPanel() {
     val completed = AutomationEngine.hudCompleted
     val total = AutomationEngine.hudTotal
     val status = AutomationEngine.hudStatus
-    val unusedLeft = AutomationEngine.hudSelectedGroups.sumOf { VaultRepository.unusedProfileCount(it) }
+    val unusedGroups = AutomationEngine.hudSelectedGroups
+    val unusedSnapshot = VaultRepository.groups.value
+    // not on every recomposition (every status line of a run): only when the groups or their entries changed
+    val unusedLeft = androidx.compose.runtime.remember(unusedGroups, unusedSnapshot) { unusedGroups.sumOf { VaultRepository.unusedProfileCount(it) } }
 
     HudContainer(title = "Automation · ${AutomationEngine.hudGroupName}", subtitle = status.ifBlank { "Running..." }, onClose = null) {
         Spacer(Modifier.height(8.dp))

@@ -27,7 +27,7 @@ object DataGroupSuggester {
         if (VaultRepository.similarKey(gk, listOf(key)) != null) return true
         val loose = group.name.lowercase().replace(Regex("[^a-z]"), "")
         if (base.length >= 4 && (loose == base + "s" || loose == base)) return true
-        return group.entries.any { VaultRepository.slotKey(VaultRepository.effectiveType(it, group.name)) == key }
+        return group.entries.asSequence().take(60).any { VaultRepository.slotKey(VaultRepository.effectiveType(it, group.name)) == key }
     }
 
     /** Every group that could serve some pool of the script, in the order the groups were made. */

@@ -223,7 +223,7 @@
     const sess = new DD.Session({
       host: host, type: meta.type, native: host.tagName === "SELECT", log: log, page: !!opts.page, openerUrl: opts.openerUrl, info: opts.info,
       onOpen: function (info) { DDHOSTS.set(host, meta); clearToast(); typeFromContent(info, meta); },
-      onResolve: function (r) { meta.chosen = r.value; sendUpdate(meta, "choice", { makeChoice: true, chosen: r.value }); },
+      onResolve: function (r) { const cv = String(r.value || "").replace(/(^|\u2016)\s*trial\s+/gi, "$1"); meta.chosen = cv; sendUpdate(meta, "choice", { makeChoice: true, chosen: cv }); },
       onEnd: function (reason, opened) {
         if (SESSION === sess) SESSION = null;
         // a tap that opened nothing we could see: keep the control, a row of a list near it may still be tapped

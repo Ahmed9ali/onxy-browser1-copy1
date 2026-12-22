@@ -370,22 +370,38 @@ object AutomationEngine {
      * without opening it and pressing Save (the script screen only ticked them on screen).
      */
     private fun withSuggestedGroups(script: AutomationScript, context: Context?): AutomationScript {
+        val s = suggestGroupsFor(script, context)
+        if (s !== script) AutomationScriptRepository.saveScript(s)
+        return s
+    }
+
+    /** Picks the data groups a script needs. Pure computation (no saving): it can run off the main thread. */
+    private fun suggestGroupsFor(script: AutomationScript, context: Context?): AutomationScript {
         if (script.groupNames.isNotEmpty() || !scriptNeedsData(script)) return script
         return try {
             if (context != null) VaultRepository.init(context)
             val picked = DataGroupSuggester.suggest(script.steps, VaultRepository.getRecurringGroups())
-            if (picked.isEmpty()) script
-            else script.copy(groupNames = picked.toList()).also { AutomationScriptRepository.saveScript(it) }
+            if (picked.isEmpty()) script else script.copy(groupNames = picked.toList())
         } catch (e: Exception) { script }
     }
 
     fun openRunSetup(script0: AutomationScript) {
-        val script = withSuggestedGroups(script0, null)
-        hudSelectedScript = script
-        hudSelectedGroups = script.groupNames
-        hudSelectedDefaultGroup = script.defaultGroupName
+        // the screen opens at once; the groups the script needs are picked in the background (it used to freeze the app on big datasets)
+        hudSelectedScript = script0
+        hudSelectedGroups = script0.groupNames
+        hudSelectedDefaultGroup = script0.defaultGroupName
         hudRunRepeatCount = 1
         hudMode = HudMode.RunSetup
+        if (script0.groupNames.isEmpty() && scriptNeedsData(script0)) {
+            scope.launch {
+                val s = withContext(Dispatchers.Default) { suggestGroupsFor(script0, null) }
+                if (s !== script0 && hudSelectedScript?.id == script0.id && hudSelectedGroups.isEmpty()) {
+                    AutomationScriptRepository.saveScript(s)
+                    hudSelectedScript = s
+                    hudSelectedGroups = s.groupNames
+                }
+            }
+        }
     }
 
     fun updateRunGroups(groups: List<String>) { hudSelectedGroups = groups }
@@ -393,7 +409,14 @@ object AutomationEngine {
     fun updateRunRepeat(count: Int) { hudRunRepeatCount = count.coerceIn(1, 999) }
 
     fun launchScriptFromList(script0: AutomationScript, context: Context, repeatCount: Int = 1) {
-        val script = withSuggestedGroups(script0, context)
+        scope.launch {
+            val picked = withContext(Dispatchers.Default) { suggestGroupsFor(script0, context) }
+            if (picked !== script0) AutomationScriptRepository.saveScript(picked)
+            launchScriptFromListNow(picked, context, repeatCount)
+        }
+    }
+
+    private fun launchScriptFromListNow(script: AutomationScript, context: Context, repeatCount: Int) {
         Log.d(TAG, "launchScriptFromList: ${script.name}, groups=${script.groupNames}")
         if (script.groupNames.isEmpty() && scriptNeedsData(script)) {
             Toast.makeText(context, "Script has no data assigned. Edit script first.", Toast.LENGTH_LONG).show()
@@ -849,9 +872,31 @@ object AutomationEngine {
         }
     }
 
+    /**
+     * A picker sheet (Mobiscroll / iOS style: Cancel ... Set) keeps its picks until "Set" is pressed. After the picks of a choice step, press it
+     * when such a sheet is on screen. Returns true when a sheet was found (and its confirm button pressed).
+     */
+    private suspend fun commitPickerSheet(webView: WebView, host: String?): Boolean {
+        var res = execStep(webView, "commitSheet", JSONObject(), host)
+        if (!res.optBoolean("found", false) && host != null) res = execStep(webView, "commitSheet", JSONObject(), "")
+        if (!res.optBoolean("found", false)) return false
+        if (!res.optBoolean("ok", false)) {
+            val n = res.optJSONObject("native")
+            if (n != null) nativeTap(webView, n)
+        }
+        delay(400)
+        return true
+    }
+
     /** A multi-pick choice holds several values joined by [CHOICE_SEP]: each one is picked in turn, the first from an empty selection. */
     private suspend fun runFieldValues(webView: WebView, step: RecordedStep, value: String, humanize: Boolean): JSONObject {
-        if (!value.contains(CHOICE_SEP)) return runFieldStep(webView, step, value, humanize)
+        val isChoice = step.fieldType == "choice"
+        if (!value.contains(CHOICE_SEP)) {
+            val one = runFieldStep(webView, step, value, humanize)
+            // a sheet only takes its picks when "Set" is pressed (the control shows nothing before that, so a failed check is expected)
+            if (isChoice && commitPickerSheet(webView, frameHostOf(step))) return JSONObject().put("ok", true).put("via", "picker sheet")
+            return one
+        }
         val values = value.split(CHOICE_SEP).map { it.trim() }.filter { it.isNotBlank() }
         var last = JSONObject().put("ok", false).put("err", "no value to pick")
         val failed = ArrayList<String>()
@@ -859,6 +904,10 @@ object AutomationEngine {
             last = runFieldStep(webView, step, v, humanize, multiIndex = i)
             if (!last.optBoolean("ok", false)) failed.add(v)
             delay(250)
+        }
+        if (isChoice && commitPickerSheet(webView, frameHostOf(step))) {
+            Log.d(TAG, "runFieldValues: picker sheet confirmed (${failed.size} of ${values.size} picks reported a failed check)")
+            return JSONObject().put("ok", true).put("via", "picker sheet")
         }
         return if (failed.isEmpty()) JSONObject().put("ok", true)
         else JSONObject().put("ok", false).put("err", "could not pick: " + failed.joinToString(", ") + " (" + last.optString("err") + ")")

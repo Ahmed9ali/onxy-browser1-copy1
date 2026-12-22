@@ -45,7 +45,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   function rowText(el) { return textOf(el).replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim(); }
   // text compared by the replay with the text recorded: case, flags, accents and spacing do not matter
   function norm(t) {
-    let s = String(t || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").toLowerCase();
+    let s = String(t || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").toLowerCase().replace(/^\s*trial\s+/, "");
     try { s = s.normalize("NFD").replace(/[̀-ͯ]/g, ""); } catch (_) {}
     return s.replace(/\s+/g, " ").trim();
   }
@@ -417,6 +417,9 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     } catch (_) { return null; }
   }
   // popups on screen now: floating layers (fixed / absolute / dialog / listbox) that qualify, best first
+  function gapTo(host, root) {
+    try { const h = host.getBoundingClientRect(), r = root.getBoundingClientRect(); return Math.max(0, r.top - h.bottom, h.top - r.bottom); } catch (_) { return 0; }
+  }
   function scanPopups(ctx) {
     const found = [];
     try {
@@ -637,6 +640,10 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     this.startHref = location.href; this.timers = []; this.obs = null; this.dead = false;
     const self = this;
     const ctx = this.ctx = { host: o.host, pickerType: o.type, log: o.log, page: !!o.page };
+    // v49: what was already on screen when the control was tapped. The first scan runs at once, BEFORE the page's click handler opened the list,
+    // and adopted a box that was there all along (xqa.io: a 4-line tips box): every tap on the real list then counted as "the control again".
+    this.base = new Set();
+    try { if (!o.page && !o.info && !o.native) scanPopups(Object.assign({}, this.ctx)).forEach(function (i) { self.base.add(i.root); }); } catch (_) {}
     if (o.native) { this.state = "open"; this.info = nativeInfo(o.host, o.type); this._native(); return; }
     this._probe = function () { if (!self.dead) self.probe(); };
     try { this.obs = new MutationObserver(function () { clearTimeout(self._deb); self._deb = setTimeout(self._probe, 60); }); this.obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-expanded", "open"] }); } catch (_) {}
@@ -657,7 +664,9 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       let inf = null;
       if (this.o.page) inf = popupInfo(document.body, this.ctx);
       else {
-        const list = scanPopups(this.ctx);
+        const self2 = this;
+        // an old box far from the control is not what the tap opened; one right next to it may be (a list that opens on pointer-down)
+        const list = scanPopups(this.ctx).filter(function (i) { return !(self2.base && self2.base.has(i.root) && gapTo(self2.host, i.root) > 120); });
         inf = list.length ? list[0] : null;
         // the view navigated inside the app (a full page list): the whole page is the popup
         // only a control that is a picker (typed country / code / state..., a select-like widget) can open a LIST PAGE: a "Next" button that

@@ -489,7 +489,7 @@ object VaultRepository {
     /** "dob2" -> ("dob", 2); a plain type is ordinal 1. ("password2" has always meant confirm-password.) */
     fun splitOrdinal(raw: String): Pair<String, Int> {
         val t = raw.trim().lowercase()
-        val m = Regex("^(.*[a-z_\\-\\s])([2-9])$").matchEntire(t) ?: return normalizeFieldKey(t) to 1
+        val m = ORDINAL_RX.matchEntire(t) ?: return normalizeFieldKey(t) to 1
         val base = normalizeFieldKey(m.groupValues[1])
         val ord = m.groupValues[2].toInt()
         if (base == "password" && ord == 2) return "confirmpassword" to 1
@@ -519,45 +519,53 @@ object VaultRepository {
         return if (o > 1) b + o else b
     }
 
+    // v47: the regexes and the alias table are built ONCE. normalizeFieldKey / splitOrdinal run for every entry of every group (suggesting groups for a
+    // script, the run screen's "unused left"); compiling 4 regexes and building ~30 lists per call froze the app on groups of hundreds of entries.
+    private val NORM_TOKEN_RX = Regex("\\b(input|field|box|form|text|number)\\b")
+    private val NORM_DIGITS_RX = Regex("\\d+")
+    private val NORM_SEPS_RX = Regex("[_\\-\\s/\\\\.,&+|]+")
+    private val ORDINAL_RX = Regex("^(.*[a-z_\\-\\s])([2-9])$")
+    private val FIELD_ALIASES: HashMap<String, String> = HashMap<String, String>().also { m ->
+        listOf(
+        "emailmobile" to listOf("emailmobile", "emailormobile", "emailphone", "emailorphone", "mobileemail", "phoneemail", "mobileoremail", "phoneoremail", "emailandmobile", "emailmobilenumber", "emailphonenumber", "emailormobilenumber", "emailorphonenumber"),
+        "email" to listOf("email", "emailaddress", "mail", "usermail"),
+        "confirmemail" to listOf("confirmemail", "retypeemail", "repeatemail", "verifyemail"),
+        "confirmpassword" to listOf("confirmpassword", "retypepassword", "repeatpassword", "verifypassword", "password2", "pass2"),
+        "password" to listOf("password", "pwd", "pass", "passcode", "secret"),
+        "confirmphone" to listOf("confirmphone", "retypephone", "repeatphone"),
+        "phone" to listOf("phone", "phonenumber", "mobile", "mobilenumber", "tel", "telephone", "contact", "cell"),
+        "firstname" to listOf("firstname", "fname", "givenname", "forename"),
+        "lastname" to listOf("lastname", "lname", "surname", "familyname"),
+        "middlename" to listOf("middlename", "mname"),
+        "fullname" to listOf("fullname", "name", "yourname", "completename"),
+        "nickname" to listOf("nickname", "alias", "displayname"),
+        "username" to listOf("username", "userid", "user", "login", "handle"),
+        "message" to listOf("message", "yourmessage", "comments", "comment", "body", "description", "bio", "inquiry"),
+        "subject" to listOf("subject", "title", "topic", "reason"),
+        "dobyear" to listOf("birthyear", "yearofbirth", "dobyear", "bdayyear", "yearbirth"),
+        "dobmonth" to listOf("birthmonth", "monthofbirth", "dobmonth", "bdaymonth"),
+        "dobday" to listOf("dayofbirth", "dobday", "bdayday"),
+        "dob" to listOf("dob", "dateofbirth", "birthdate", "birthday", "bday", "date"),
+        "gender" to listOf("gender", "sex"),
+        "address" to listOf("address", "street", "streetaddress", "addr", "house"),
+        "city" to listOf("city", "town", "locality"),
+        "state" to listOf("state", "province", "region"),
+        "zip" to listOf("zip", "zipcode", "postal", "postalcode", "pincode", "pin"),
+        "country" to listOf("country", "nation"),
+        "countrycode" to listOf("countrycode", "countrycallingcode", "callingcode", "dialcode", "diallingcode", "isdcode", "phonecode"),
+        "company" to listOf("company", "companyname", "organization", "organisation", "organizationname", "organisationname", "business", "businessname", "employer", "firm"),
+        "website" to listOf("website", "web", "site", "url", "homepage", "weburl", "websiteurl", "companywebsite", "link"),
+        "jobtitle" to listOf("jobtitle", "designation", "position", "role"),
+        "otp" to listOf("otp", "code", "verificationcode"),
+        ).forEach { (canon, names) -> names.forEach { n -> if (!m.containsKey(n)) m[n] = canon } }
+    }
+
     fun normalizeFieldKey(raw: String): String {
         var clean = raw.trim().lowercase()
-        clean = clean.replace(Regex("\\b(input|field|box|form|text|number)\\b"), "")
-        clean = clean.replace(Regex("\\d+"), "")
-        clean = clean.replace(Regex("[_\\-\\s/\\\\.,&+|]+"), "")
-        
-        return when {
-            clean in listOf("emailmobile", "emailormobile", "emailphone", "emailorphone", "mobileemail", "phoneemail", "mobileoremail", "phoneoremail", "emailandmobile", "emailmobilenumber", "emailphonenumber", "emailormobilenumber", "emailorphonenumber") -> "emailmobile"
-            clean in listOf("email", "emailaddress", "mail", "usermail") -> "email"
-            clean in listOf("confirmemail", "retypeemail", "repeatemail", "verifyemail") -> "confirmemail"
-            clean in listOf("confirmpassword", "retypepassword", "repeatpassword", "verifypassword", "password2", "pass2") -> "confirmpassword"
-            clean in listOf("password", "pwd", "pass", "passcode", "secret") -> "password"
-            clean in listOf("confirmphone", "retypephone", "repeatphone") -> "confirmphone"
-            clean in listOf("phone", "phonenumber", "mobile", "mobilenumber", "tel", "telephone", "contact", "cell") -> "phone"
-            clean in listOf("firstname", "fname", "givenname", "forename") -> "firstname"
-            clean in listOf("lastname", "lname", "surname", "familyname") -> "lastname"
-            clean in listOf("middlename", "mname") -> "middlename"
-            clean in listOf("fullname", "name", "yourname", "completename") -> "fullname"
-            clean in listOf("nickname", "alias", "displayname") -> "nickname"
-            clean in listOf("username", "userid", "user", "login", "handle") -> "username"
-            clean in listOf("message", "yourmessage", "comments", "comment", "body", "description", "bio", "inquiry") -> "message"
-            clean in listOf("subject", "title", "topic", "reason") -> "subject"
-            clean in listOf("birthyear", "yearofbirth", "dobyear", "bdayyear", "yearbirth") -> "dobyear"
-            clean in listOf("birthmonth", "monthofbirth", "dobmonth", "bdaymonth") -> "dobmonth"
-            clean in listOf("dayofbirth", "dobday", "bdayday") -> "dobday"
-            clean in listOf("dob", "dateofbirth", "birthdate", "birthday", "bday", "date") -> "dob"
-            clean in listOf("gender", "sex") -> "gender"
-            clean in listOf("address", "street", "streetaddress", "addr", "house") -> "address"
-            clean in listOf("city", "town", "locality") -> "city"
-            clean in listOf("state", "province", "region") -> "state"
-            clean in listOf("zip", "zipcode", "postal", "postalcode", "pincode", "pin") -> "zip"
-            clean in listOf("country", "nation") -> "country"
-            clean in listOf("countrycode", "countrycallingcode", "callingcode", "dialcode", "diallingcode", "isdcode", "phonecode") -> "countrycode"
-            clean in listOf("company", "companyname", "organization", "organisation", "organizationname", "organisationname", "business", "businessname", "employer", "firm") -> "company"
-            clean in listOf("website", "web", "site", "url", "homepage", "weburl", "websiteurl", "companywebsite", "link") -> "website"
-            clean in listOf("jobtitle", "designation", "position", "role") -> "jobtitle"
-            clean in listOf("otp", "code", "verificationcode") -> "otp"
-            else -> clean.ifBlank { "text" }
-        }
+        clean = NORM_TOKEN_RX.replace(clean, "")
+        clean = NORM_DIGITS_RX.replace(clean, "")
+        clean = NORM_SEPS_RX.replace(clean, "")
+        return FIELD_ALIASES[clean] ?: clean.ifBlank { "text" }
     }
 
     private fun parseEntries(rawText: String, groupHint: String = ""): List<VaultEntry> {
