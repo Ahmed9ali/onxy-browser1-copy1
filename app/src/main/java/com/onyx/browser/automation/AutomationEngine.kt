@@ -895,7 +895,7 @@ object AutomationEngine {
             val one = runFieldStep(webView, step, value, humanize)
             // a sheet only takes its picks when "Set" is pressed (the control shows nothing before that, so a failed check is expected)
             if (isChoice && commitPickerSheet(webView, frameHostOf(step))) return JSONObject().put("ok", true).put("via", "picker sheet")
-            return one
+            return gateChoice(webView, step, value, humanize, one)
         }
         val values = value.split(CHOICE_SEP).map { it.trim() }.filter { it.isNotBlank() }
         var last = JSONObject().put("ok", false).put("err", "no value to pick")
@@ -911,6 +911,37 @@ object AutomationEngine {
         }
         return if (failed.isEmpty()) JSONObject().put("ok", true)
         else JSONObject().put("ok", false).put("err", "could not pick: " + failed.joinToString(", ") + " (" + last.optString("err") + ")")
+    }
+
+    /**
+     * "ok" from the page script only says that a click was sent. After a choice step the control is read again: if it still shows something
+     * else (the list stayed open, "Select Option" is still there) the pick is tried once more, then made with a real tap on the open list.
+     * A control that shows no readable text (or no value that could be compared) keeps the answer the page script gave.
+     */
+    private suspend fun gateChoice(webView: WebView, step: RecordedStep, value: String, humanize: Boolean, res: JSONObject): JSONObject {
+        if (step.fieldType != "choice" || value.isBlank()) return res
+        val host = frameHostOf(step)
+        if (!res.optBoolean("ok", false)) {
+            // a failed pick: write the markup it faced to the log (adb logcat | grep "\[run\] diag"), so the next fix is made from the page and not from a guess
+            execStep(webView, "diag", fillParams(step, value, false), host)
+            return res
+        }
+        suspend fun look(): JSONObject { delay(350); return execStep(webView, "shown", fillParams(step, value, false), host) }
+        val a = look()
+        if (!a.optBoolean("found", false) || a.optBoolean("match", false) || a.optString("text").isBlank()) return res
+        Log.w(TAG, "gateChoice: step ${step.displayLabel} reported ok but the control shows \"${a.optString("text")}\" (wanted \"$value\"), trying again")
+        execStep(webView, "diag", fillParams(step, value, false), host)
+        val again = runFieldStep(webView, step, value, humanize)
+        val b = look()
+        if (b.optBoolean("match", false)) return JSONObject().put("ok", true).put("via", "second try")
+        // the list is left open under the control: pick from it, with a real tap when the page ignores clicks
+        val pk = execStep(webView, "pick", fillParams(step, value, humanize), host)
+        val n = pk.optJSONObject("native")
+        if (n != null) nativeTap(webView, n)
+        val c = look()
+        if (c.optBoolean("match", false)) return JSONObject().put("ok", true).put("via", "real tap on the open list")
+        if (c.optString("text").isBlank() && again.optBoolean("ok", false)) return again
+        return JSONObject().put("ok", false).put("err", "the control still shows \"${c.optString("text")}\" after the pick (wanted \"$value\")")
     }
 
     private suspend fun runFieldStep(webView: WebView, step: RecordedStep, value: String, humanize: Boolean, multiIndex: Int = -1): JSONObject {

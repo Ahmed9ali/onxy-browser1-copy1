@@ -2459,10 +2459,68 @@
     return false;
   }
 
+  // v49: closed-loop control of a wheel whose date text (the page's own value) is readable. One drag, then WAIT until nothing moves any more
+  // (the picture of such wheels animates for a second after the date text has changed, and a drag started on a moving list begins from
+  // the wrong place), read the date text, and size the next drag from what the last one really did (px of finger per row).
+  // An overshoot shrinks the next drag. Returns null when the date text does not follow the drags (the older logic below takes over).
+  async function driveByHeader(col, p, dp, W) {
+    var C = W.ctl || (W.ctl = { n: 0, last: null, gpx: 0, flips: 0, still: 0, lastNeed: 0 });
+    var prev = null, calm = 0, hdr = null;
+    for (var i = 0; i < 45 && calm < 5; i++) {
+      var st0 = wheelState(col, dp.kind); hdr = headerPart(col, dp.kind);
+      var key = hdr + "|" + (st0.center ? st0.center.n : "-") + "|" + (st0.items[0] ? Math.round(st0.items[0].cy) : "-");
+      if (key === prev) calm++; else calm = 0;
+      prev = key; await sleep(130);
+    }
+    var s = await settledState(col, dp.kind, W);
+    hdr = headerPart(col, dp.kind);
+    if (hdr === null) return null;
+    var rowH = W.rowH || 40, sign = W.sign || s.sign || 1;
+    if (!C.gpx) C.gpx = rowH;
+    // what did the last drag do?
+    if (C.last) {
+      var moved = hdr - C.last.cur, expect = C.last.need > 0 ? 1 : -1;
+      if (moved === 0) { C.still++; C.gpx = Math.min(rowH * 4, C.gpx * 1.7); }
+      else {
+        C.still = 0;
+        if ((moved > 0 ? 1 : -1) !== expect) { W.sign = sign = -sign; C.flips++; }
+        else C.gpx = Math.max(rowH * 0.25, Math.min(rowH * 4, Math.abs(C.last.dy) / Math.abs(moved)));
+        if (Math.abs(moved) > Math.abs(C.last.need) * 1.5 + 1) C.damp = 0.6;   // flew past: a shorter drag next
+      }
+      C.last = null;
+    }
+    if (C.still >= 4 && C.n <= 6) return null;   // the date text never follows: not a read-out
+    var need = dp.n - hdr;
+    if (need === 0) {
+      await sleep(700);
+      var h2 = headerPart(col, dp.kind);
+      if (h2 === dp.n) { g.__ddgWheel = null; return { ok: true, via: "wheel (date text)" }; }
+      return await driveByHeader(col, p, dp, W);
+    }
+    if (++C.n > 70) { g.__ddgWheel = null; return { ok: false, err: "the " + dp.kind + " wheel would not settle on " + p.wanted + " (date text " + hdr + ")" }; }
+    if (C.lastNeed && (need > 0) !== (C.lastNeed > 0)) C.damp = Math.min(C.damp || 1, 0.7);   // crossed the target
+    C.lastNeed = need;
+    var rows = Math.max(-14, Math.min(14, need)) * (C.damp || 1);
+    if (Math.abs(rows) < 1) rows = rows < 0 ? -1 : 1;
+    var dy = -rows * sign * C.gpx;
+    var minT = Math.max(12, rowH * 0.5);
+    if (Math.abs(dy) < minT) dy = dy < 0 ? -minT : minT;
+    var vh = window.innerHeight || 800, cr = visibleRect(col), band = safeBand();
+    var nat = nativeInfo(col, null, null, null, null, true);
+    var ctr = Math.max(band.lo + 10, Math.min(band.hi - 10, (cr.top + cr.bottom) / 2));
+    var y1 = ctr - dy / 2, y2 = y1 + dy;
+    if (y1 < 4) { y2 += 4 - y1; y1 = 4; } if (y2 < 4) { y1 += 4 - y2; y2 = 4; }
+    if (y1 > vh - 4) { y2 -= y1 - (vh - 4); y1 = vh - 4; } if (y2 > vh - 4) { y1 -= y2 - (vh - 4); y2 = vh - 4; }
+    dy = y2 - y1;
+    C.last = { cur: hdr, need: need, dy: dy };
+    lockPage(true);
+    return { ok: false, stage: "wheel", err: "wheel needs a drag", swipe: { x: cr.left + cr.width / 2, y: y1, y2: y2, dpr: nat.dpr, vx: nat.vx, vy: nat.vy, vs: nat.vs } };
+  }
   async function chooseWheel(col, p) {
     var dp = datePart(p);
     if (!g.__ddgWheel || g.__ddgWheel.col !== col) g.__ddgWheel = { col: col, lastCenter: null, stuck: 0, synthDead: false, flip: false, swipes: 0, lastDist: null, gain: 1, lastReq: null, lastCur: null, sign: 0, rowH: 0, noMove: 0, rounds: 0, okHits: 0, lastNom: null, hist: [], cyc: 0, gainSmall: 0 };
     var W = g.__ddgWheel;
+    if (!W.noCtl) { var cres = await driveByHeader(col, p, dp, W); if (cres) return cres; W.noCtl = true; }
     for (var it = 0; it < 120; it++) {
       var s = await settledState(col, dp.kind, W);
       // the wheel's real window: its list is often taller than what its clipping parent shows
@@ -2609,7 +2667,7 @@
   }
     return { isWheelColumn: isWheelColumn, chooseWheel: chooseWheel };
   })();
-  var USE_OLD_WHEEL = /(^|\.)huawei\.com$/i.test(location.hostname);
+  function useOldWheel() { return /(^|\.)huawei\.com$/i.test(location.hostname) || g.__ddgOldWheel === true; }
 
   // v48: a picker SHEET (Mobiscroll / iOS style) keeps its picks until its confirm button ("Set", "Done", "OK", "Apply") is pressed. Finds the visible
   // sheet that has a Cancel and a confirm button and presses the confirm one. {found:false} when there is no such sheet on the page.
@@ -2707,11 +2765,11 @@
         var wantTick = !/^(false|0|no|off|untick|uncheck)$/i.test(wanted.trim()) || isRadioEl(el);
         return J(await setChecked(el, wantTick, p));
       }
-      if (datePart(p) && !el.isContentEditable && (USE_OLD_WHEEL ? OLDW.isWheelColumn(el, p) : isWheelColumn(el, p))) {
+      if (datePart(p) && !el.isContentEditable && (useOldWheel() ? OLDW.isWheelColumn(el, p) : isWheelColumn(el, p))) {
         // the "wheel" is really a long list with a search box above it: filter it and tap the row
         var sbw = searchBoxNear(el), rw = null;
         if (sbw) { try { rw = await typeAndPick(sbw, p); } catch (_) {} if (rw) return J(rw); }
-        var wr = await (USE_OLD_WHEEL ? OLDW.chooseWheel(el, p) : chooseWheel(el, p));
+        var wr = await (useOldWheel() ? OLDW.chooseWheel(el, p) : chooseWheel(el, p));
         if (wr && wr.ok === false && !wr.swipe && !wr.native && !wr.stage && /would not move|stuck/i.test(String(wr.err || ""))) {
           // the list would not turn: scroll it with the list machinery and tap the row
           var yp = Object.assign({}, p); try { var fo2 = await findInOpenList(yp, null); if (fo2) return J(await clickOption(fo2, null, yp)); } catch (_) {}
@@ -3042,6 +3100,32 @@
     if (kind === "click") return await click(params);
     if (kind === "commitSheet") return J(await commitSheet());
     if (kind === "verify") return await verify();
+    // v49: what the control SHOWS now (its own text, or the small box around it), and whether that holds the wanted value
+    if (kind === "shown") {
+      var se = null; try { se = findElement(params); } catch (_) {}
+      if (!se) return J({ ok: false, found: false });
+      var stn = lower(se.tagName), sty = lower(se.type || "");
+      if ((stn === "input" && (sty === "radio" || sty === "checkbox")) || se.getAttribute("role") === "radio") return J({ ok: true, found: false });
+      var shown = stn === "select" ? Array.prototype.map.call(se.selectedOptions || [], function (o) { return o.text; }).join(" ") : (String(se.value || "") || text(se) || "");
+      try {
+        for (var sq = se.parentElement, sd = 0; sq && sd < 3; sd++, sq = sq.parentElement) {
+          var ct = String(sq.innerText || sq.textContent || "").replace(/\s+/g, " ").trim();
+          if (ct.length > 80) break;
+          if (ct.length > shown.length) shown = ct;
+        }
+      } catch (_) {}
+      shown = shown.replace(/\s+/g, " ").trim().slice(0, 120);
+      var sm = false; try { sm = valueMatches(shown, params, true); } catch (_) {}
+      return J({ ok: true, found: true, text: shown, match: sm });
+    }
+    // v49: the markup the replay is looking at, for the log (what a failed pick really faced)
+    if (kind === "diag") {
+      var de = null; try { de = findElement(params); } catch (_) {}
+      var o = { control: de ? String(de.outerHTML || "").slice(0, 700) : "(not found)" };
+      try { var rows = document.querySelectorAll("[role=option],[role=listbox] *,li"); var vis = []; for (var di = 0; di < rows.length && vis.length < 6; di++) if (visible(rows[di])) vis.push(String(rows[di].outerHTML || "").slice(0, 260)); o.rows = vis; } catch (_) {}
+      wlog("diag", JSON.stringify(o));
+      return J(Object.assign({ ok: true }, o));
+    }
     if (kind === "peek") {
       var pe = null; try { pe = findElement(params); } catch (_) {}
       return J({ ok: !!pe, value: pe ? String(pe.value != null && pe.value !== "" ? pe.value : (pe.isContentEditable ? pe.textContent : "")) : "" });

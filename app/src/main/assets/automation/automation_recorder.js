@@ -1638,7 +1638,7 @@
         }
         // v42: the section a tap just opened focuses its own box: that box is the next step (the opener click is recorded before it)
         // v44: ...but NOT the search box of a country / code / state list that the picker tap just opened (mrd.com): that box is part of the list
-        const pickerJustTapped = pickerTappedRecently() || !!SESSION || !!(RECENT && Date.now() - RECENT.t < 90000) || isSearchBox(ft);
+        const pickerJustTapped = pickerTappedRecently() || !!(SESSION && SESSION.state && SESSION.state !== "arming") || isSearchBox(ft);
         if (!inside && !pickerJustTapped && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
         if (!inside) { S.ignored++; log("IGNORED (focusin): focus not caused by a tap on it"); return; }
       }

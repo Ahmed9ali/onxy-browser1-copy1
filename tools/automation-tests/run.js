@@ -625,4 +625,33 @@ test("xqa: a custom select whose list opens IN the page flow (pushes content dow
   await fin(p, sim, ["choice=Another root option", /./]);
 });
 
+test("replay R7: xqa-like custom select (list inside the relative wrapper) picks the recorded option", async ({ open }) => {
+  const p = await open("groupedselect.html", { exec: true }); await p.wait(500);
+  const a = await p.exec("fill", { css: "#trg", fieldType: "choice", wanted: "A root option", hints: ["Select Option"] });
+  await p.wait(600);
+  const got = await p.page.evaluate(() => document.getElementById("trg").textContent);
+  need(a.ok && got === "A root option", JSON.stringify(a) + " got " + got);
+  await p.close();
+});
+
+test("R7 huawei-like wheel whose picture lags the date text: slow real drags, settle, then read - ends on the wanted year", async ({ open }) => {
+  const p = await open("huaweilag.html", { exec: true });
+  await p.page.evaluate(() => { window.__ddgOldWheel = true; });
+  const cdp = await p.page.context().newCDPSession(p.page);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const par = { cssSelector: "#cy", xpath: "//*[@id='cy']", fieldType: "dobyear", wanted: "16/12/1992", tag: "div" };
+  let r = await p.exec("fill", par), n = 0;
+  for (let i = 0; i < 60 && !r.ok && r.stage === "wheel"; i++) {
+    n++;
+    if (r.native) await p.page.touchscreen.tap(r.native.x, r.native.y);
+    else if (r.swipe) { const s = r.swipe; await touch("touchStart", s.x, s.y); for (let k = 1; k <= 12; k++) { await touch("touchMove", s.x, s.y + (s.y2 - s.y) * k / 12); await p.wait(22); } await p.wait(200); await touch("touchEnd", s.x, s.y2); }
+    await p.wait(150);
+    r = await p.exec("fill", Object.assign({ skipOpen: true }, par));
+  }
+  await p.wait(1500);
+  const st = await p.page.evaluate(() => ({ hd: document.getElementById("hd").textContent, act: (document.querySelector("#cy .hwid-ts-active") || {}).textContent }));
+  need(r.ok && /1992$/.test(st.hd) && st.act === "1992", "executor " + JSON.stringify(r) + " after " + n + " drags, page " + JSON.stringify(st));
+  await p.close();
+});
+
 run(T, process.argv[2]);

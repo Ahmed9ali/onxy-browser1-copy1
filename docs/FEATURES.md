@@ -105,3 +105,8 @@ Single source of truth for Onyx Browser capabilities and status.
 - Wheels moved by a CSS transform (Huawei) are driven by slow real finger drags from the first move; scripted touches are not probed on them.
 - A custom select whose caption sits in front of it ("Birth year") is typed from that caption; the year tapped in its list is not a second step.
 - A list that opens in the page flow right next to its trigger is a dropdown (grouped React/div selects). The row already chosen counts as a value of the list.
+
+## Round 7 notes
+- Huawei-type wheels (old wheel module): a closed-loop controller drives the wheel from the page's own date text: it waits until nothing moves (the picture lags the text by about a second), reads the text, sizes the next real drag from what the last drag did, and shrinks the drag after an overshoot. It hands over to the older logic when the text does not follow the drags.
+- Choice steps are checked after the page script says ok: the control is read again (executor call "shown"); if it still shows other text the pick is repeated, then made with a real tap on the open list; a pick that cannot be confirmed is reported as skipped instead of finished. A failed pick writes the markup it faced to the log ("[run] diag ...").
+- Recorder: a focus that a tap just opened (a collapsed section) is no longer swallowed because of an unrelated earlier tap.
