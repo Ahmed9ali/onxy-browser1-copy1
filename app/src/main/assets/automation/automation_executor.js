@@ -1092,12 +1092,35 @@
     return { x: fr.left + fr.width * fx, y: yStart, y2: yEnd, dpr: window.devicePixelRatio || 1, vx: vv ? vv.offsetLeft : 0, vy: vv ? vv.offsetTop : 0, vs: vv ? vv.scale : 1 };
   }
 
+  // A list that takes several values marks each ticked row (aria-selected / aria-checked / a "selected" class / a checked box). The control
+  // itself shows nothing until "Set" / closing, and a SECOND click on a ticked row unticks it: the row's own mark is the proof of the pick.
+  function tickState(row) {
+    var out = "";
+    try {
+      for (var e = row, k = 0; e && k < 3; k++, e = e.parentElement) {
+        if (/^(listbox|dialog)$/.test(e.getAttribute("role") || "")) break;
+        var cn = String(e.getAttribute("class") || "").split(/\s+/).filter(function (c) { return /(^|[-_])(selected|checked)$/i.test(c) && !/(un|not)[-_]?(selected|checked)$/i.test(c); });
+        var a = e.getAttribute("aria-selected") === "true" || e.getAttribute("aria-checked") === "true";
+        var box = k === 0 ? e.querySelector("input[type=checkbox],input[type=radio]") : null;
+        if (a || cn.length || (box && box.checked)) out += k + ";";
+      }
+    } catch (_) {}
+    return out;
+  }
+
   async function clickOption(found, trigger, p) {
+    var many = p.multiIndex != null, row0 = rowOf(found) || found, tick0 = many ? tickState(row0) : "";
+    // already ticked (a repeated run on a page that kept the pick): clicking it would take it away
+    if (many && tick0) return { ok: true, via: "row ticked", ticked: true };
     var tries = [], cand = [rowOf(found), found], box = listBoxOf(found), sig0 = pointSig();
     cand.forEach(function (x) { if (x && tries.indexOf(x) < 0) tries.push(x); });
     for (var t = 0; t < tries.length; t++) {
       synthClick(tries[t]);
       await sleep(500);
+      if (many) {
+        var rowNow = found.isConnected ? row0 : pickOption(findOptions(), p);
+        if (rowNow && tickState(rowOf(rowNow) || rowNow) !== tick0) return { ok: true, via: "row ticked", ticked: true };
+      }
       if (settled(p, found, box, sig0)) return { ok: true, via: "click" };
     }
     // The page ignored synthetic events. Hand the exact screen position to the engine so it can send a real touch.
@@ -1387,6 +1410,7 @@
     if (!row) return null;
     var before = DD.valueOf(trigger);
     var res = await clickOption(row, trigger, p);
+    if (res && res.ok && res.ticked) return res;   // the row itself shows the tick; the control only changes after "Set" / closing
     if (res && res.ok) {
       // the control must now show the value (or its popup must be gone): a click the page ignored is not a pick
       await sleep(200);
@@ -1760,6 +1784,7 @@
     return false;
   }
   async function chooseWheel(col, p) {
+    col = clipWindow(col);   // drags are aimed at the window that shows the list, not at the middle of the whole list
     var dp = datePart(p);
     if (!g.__ddgWheel || g.__ddgWheel.col !== col) g.__ddgWheel = { col: col, lastCenter: null, stuck: 0, synthDead: false, flip: false, swipes: 0, lastDist: null, gain: 1, lastReq: null, lastCur: null, sign: 0, rowH: 0, noMove: 0, rounds: 0, okHits: 0, lastNom: null, hist: [], cyc: 0, gainSmall: 0 };
     var W = g.__ddgWheel;
@@ -1784,7 +1809,7 @@
       var ctr = (top + bot) / 2;
       if (ctr > band.hi || ctr < band.lo) {
         // the wheel lies under the HUD: bring it to mid-screen first
-        try { col.scrollIntoView({ block: "center", behavior: "instant" }); } catch (_) {}
+        try { clipWindow(col).scrollIntoView({ block: "center", behavior: "instant" }); } catch (_) {}
         await sleep(150); continue;
       }
       var haveCenter = s.items.length >= 1 && s.center;
@@ -2248,9 +2273,23 @@
 
   // Every kind of step brings its element into view before touching it (a person scrolls to a field before filling it): the page may lazy-load
   // what is below the fold, and a control under the fold / the HUD cannot be tapped for real. Only an element that is not fully on screen scrolls.
+  // A wheel column is a list LONGER than the window that shows it (overflow hidden). scrollIntoView on the list also scrolls that hidden
+  // window to the middle of the list: the picture jumps dozens of years while the page's own date stays (Huawei). Look at / scroll the
+  // window instead. Anything that is not longer than a clipping box around it is returned unchanged.
+  function clipWindow(el) {
+    try {
+      var h = el.getBoundingClientRect().height, w = el.ownerDocument.defaultView;
+      for (var q = el.parentElement, d = 0; q && d < 4 && q !== el.ownerDocument.body; d++, q = q.parentElement) {
+        var cs = w.getComputedStyle(q);
+        if (/(hidden|clip)/.test(cs.overflow + cs.overflowY) && q.clientHeight > 40 && h > q.clientHeight * 1.5) return q;
+      }
+    } catch (_) {}
+    return el;
+  }
   async function bringIntoView(el) {
     try {
       if (!el || !el.getBoundingClientRect) return;
+      el = clipWindow(el);
       var r = el.getBoundingClientRect(), w = el.ownerDocument.defaultView || window;
       if (r.width < 1 && r.height < 1) return;   // a hidden box (custom tick box): nothing to look at
       var vh = w.innerHeight || 0, vw = w.innerWidth || 0;
@@ -2500,23 +2539,28 @@
     if (++C.n > 70) { g.__ddgWheel = null; return { ok: false, err: "the " + dp.kind + " wheel would not settle on " + p.wanted + " (date text " + hdr + ")" }; }
     if (C.lastNeed && (need > 0) !== (C.lastNeed > 0)) C.damp = Math.min(C.damp || 1, 0.7);   // crossed the target
     C.lastNeed = need;
-    var rows = Math.max(-14, Math.min(14, need)) * (C.damp || 1);
+    var rows = Math.max(-6, Math.min(6, need)) * (C.damp || 1);   // short drags: the ones seen to work on the phone
     if (Math.abs(rows) < 1) rows = rows < 0 ? -1 : 1;
     var dy = -rows * sign * C.gpx;
     var minT = Math.max(12, rowH * 0.5);
     if (Math.abs(dy) < minT) dy = dy < 0 ? -minT : minT;
     var vh = window.innerHeight || 800, cr = visibleRect(col), band = safeBand();
+    var maxT = vh * 0.4;
+    if (Math.abs(dy) > maxT) dy = dy < 0 ? -maxT : maxT;
     var nat = nativeInfo(col, null, null, null, null, true);
     var ctr = Math.max(band.lo + 10, Math.min(band.hi - 10, (cr.top + cr.bottom) / 2));
-    var y1 = ctr - dy / 2, y2 = y1 + dy;
-    if (y1 < 4) { y2 += 4 - y1; y1 = 4; } if (y2 < 4) { y1 += 4 - y2; y2 = 4; }
-    if (y1 > vh - 4) { y2 -= y1 - (vh - 4); y1 = vh - 4; } if (y2 > vh - 4) { y1 -= y2 - (vh - 4); y2 = vh - 4; }
+    // The finger must LAND on the wheel (the element under the first point gets the whole drag); it may end outside it. A long drag
+    // centred on the wheel started above or below it and moved nothing. Both ends stay on the page: the app refuses a drag that does not.
+    var y1 = Math.max(cr.top + 6, Math.min(cr.bottom - 6, ctr - dy / 2));
+    var y2 = Math.max(8, Math.min(vh - 8, y1 + dy));
+    if (Math.abs(y2 - y1) < Math.abs(dy) - 1) y1 = Math.max(cr.top + 6, Math.min(cr.bottom - 6, y2 - dy));   // start further back, still on the wheel
     dy = y2 - y1;
     C.last = { cur: hdr, need: need, dy: dy };
     lockPage(true);
     return { ok: false, stage: "wheel", err: "wheel needs a drag", swipe: { x: cr.left + cr.width / 2, y: y1, y2: y2, dpr: nat.dpr, vx: nat.vx, vy: nat.vy, vs: nat.vs } };
   }
   async function chooseWheel(col, p) {
+    col = clipWindow(col);   // drags are aimed at the window that shows the list, not at the middle of the whole list
     var dp = datePart(p);
     if (!g.__ddgWheel || g.__ddgWheel.col !== col) g.__ddgWheel = { col: col, lastCenter: null, stuck: 0, synthDead: false, flip: false, swipes: 0, lastDist: null, gain: 1, lastReq: null, lastCur: null, sign: 0, rowH: 0, noMove: 0, rounds: 0, okHits: 0, lastNom: null, hist: [], cyc: 0, gainSmall: 0 };
     var W = g.__ddgWheel;
@@ -2534,7 +2578,7 @@
       var ctr = (top + bot) / 2;
       if (ctr > band.hi || ctr < band.lo) {
         // the wheel lies under the HUD: bring it to mid-screen first
-        try { col.scrollIntoView({ block: "center", behavior: "instant" }); } catch (_) {}
+        try { clipWindow(col).scrollIntoView({ block: "center", behavior: "instant" }); } catch (_) {}
         await sleep(150); continue;
       }
       var haveCenter = s.items.length >= 1 && s.center;

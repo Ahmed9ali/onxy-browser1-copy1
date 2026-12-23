@@ -1606,8 +1606,24 @@
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;   // off screen but laid out: a real box
       const top = document.elementFromPoint(x, y);
-      return !top || top === inp || inp.contains(top);
+      return !top || top === inp || inp.contains(top) || floatingCaption(inp, top, x, y);
     } catch (_) { return true; }
+  }
+  // A floating label drawn ON the box ("Enter your phone number *" over an empty input) does not hide the box: it is in the box's own small
+  // wrapper and holds no control. A box clipped away by a collapsed section is not one of these.
+  function floatingCaption(inp, top, x, y) {
+    try {
+      const wrap = inp.parentElement;
+      if (!wrap || !wrap.contains(top) || wrap.getBoundingClientRect().height > inp.getBoundingClientRect().height + 40) return false;
+      if (top.closest("button,a,input,select,textarea,summary,[role=button],[aria-expanded]") || top.querySelector("button,a,input,select,textarea")) return false;
+      for (let q = wrap, d = 0; q && d < 4 && q !== document.body; d++, q = q.parentElement) {
+        if (/(hidden|clip)/.test(getComputedStyle(q).overflow + getComputedStyle(q).overflowY)) {
+          const c = q.getBoundingClientRect();
+          if (x < c.left || x > c.right || y < c.top || y > c.bottom) return false;
+        }
+      }
+      return true;
+    } catch (_) { return false; }
   }
   function processEvent(e, src) {
     try {

@@ -654,4 +654,75 @@ test("R7 huawei-like wheel whose picture lags the date text: slow real drags, se
   await p.close();
 });
 
+const drive = async (p, par) => {
+  const cdp = await p.page.context().newCDPSession(p.page);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  let r = await p.exec("fill", par), n = 0;
+  for (let i = 0; i < 45 && !r.ok && r.stage === "wheel"; i++) {
+    n++;
+    if (r.native) await p.page.touchscreen.tap(r.native.x, r.native.y);
+    else if (r.swipe) { const s = r.swipe; need(s.y > 0 && s.y2 > 0, "drag leaves the page " + JSON.stringify(s)); await touch("touchStart", s.x, s.y); for (let k = 1; k <= 12; k++) { await touch("touchMove", s.x, s.y + (s.y2 - s.y) * k / 12); await p.wait(22); } await p.wait(200); await touch("touchEnd", s.x, s.y2); }
+    await p.wait(150);
+    r = await p.exec("fill", Object.assign({ skipOpen: true }, par));
+  }
+  return { r, n };
+};
+
+test("R8 huawei: a year list longer than its window is never scrollIntoView'd inside it (the picture jumped dozens of years)", async ({ open }) => {
+  const p = await open("huaweiclip.html", { exec: true }); await p.wait(400);
+  await p.page.evaluate(() => { window.__ddgOldWheel = true; });
+  const { r, n } = await drive(p, { cssSelector: "#cyl", xpath: "//*[@id='cyl']", fieldType: "dobyear", wanted: "16/12/1992", tag: "div" });
+  await p.wait(1500);
+  const st = await p.page.evaluate(() => ({ top: document.getElementById("cy").scrollTop, hd: document.getElementById("hd").textContent, act: (document.querySelector("#cy .hwid-ts-active") || {}).textContent }));
+  need(r.ok && st.top === 0 && /1992$/.test(st.hd) && st.act === "1992", JSON.stringify(r) + " after " + n + " drags " + JSON.stringify(st));
+  await p.close();
+});
+
+test("R8 xqa: a standing 4-row multi-select above a custom select is not its list - one choice step, then replayed", async ({ open, sim }) => {
+  let p = await open("xqaselects.html");
+  await p.tap("#trg"); await p.wait(700);
+  await p.tap("text=Group 2, Option 1"); await p.wait(900);
+  expectSteps(sim, ["choice=Group 2, Option 1"], p.errors);
+  await p.close();
+  p = await open("xqaselects.html", { exec: true }); await p.wait(500);
+  const a = await p.exec("fill", { css: "#trg", fieldType: "choice", wanted: "Group 2, Option 1", hints: ["Select Option"] });
+  await p.wait(600);
+  const got = await p.page.evaluate(() => document.getElementById("trg").textContent);
+  need(a.ok && got === "Group 2, Option 1", JSON.stringify(a) + " got " + got);
+  await p.close();
+});
+
+test("R8 tutorialspoint-like Cancel/Set wheel: five picks are each clicked once and all stay ticked", async ({ open }) => {
+  const p = await open("wheelmulti.html", { exec: true }); await p.wait(400);
+  const want = ["Movies, Music & Games", "Electronics & Computers", "Home, Garden & Tools", "Health & Beauty", "Toys, Kids & Baby"];
+  for (let i = 0; i < want.length; i++) {
+    const r = await p.exec("fill", { css: "#ms", fieldType: "choice", wanted: want[i], multiIndex: i, hints: ["Please select..."] });
+    need(r.ok && !r.native, "pick " + i + " " + JSON.stringify(r));
+  }
+  await p.exec("commitSheet", {}); await p.wait(300);
+  const v = await p.page.evaluate(() => document.getElementById("ms").value);
+  need(v === want.join(", "), "got " + v);
+  await p.close();
+});
+
+test("R8 a floating label drawn over a phone box: the tap is the box, one step, no extra click", async ({ open, sim }) => {
+  const p = await open("nwphone.html");
+  await p.tap("#fl"); await p.wait(600); await p.page.keyboard.type("612345678"); await p.wait(900);
+  expectSteps(sim, ["phone"], p.errors);
+  await p.close();
+});
+
+test("R8 a country picker that opens as its own page: pick there, come back, the control shows the value", async ({ open }) => {
+  const p = await open("nwphone.html", { exec: true }); await p.wait(400);
+  const par = { cssSelector: "#cc", fieldType: "countrycode", wanted: "+31", tag: "button", hints: ["Select country code, currently set to American Samoa, AS, +1684"] };
+  await p.exec("fill", par).catch(() => {});   // the page is left: the app sees the document go and switches to "pick"
+  await p.page.waitForURL(/nwcodes/); await p.wait(700);
+  const r = await p.exec("pick", par).catch(() => ({ ok: true }));
+  if (!r.ok && r.native) await p.page.touchscreen.tap(r.native.x, r.native.y);
+  await p.page.waitForURL(/nwphone/); await p.wait(700);
+  const s = await p.exec("shown", par);
+  need(s.found && s.match && /Netherlands, NL, \+31/.test(s.text), JSON.stringify(r) + " shown " + JSON.stringify(s));
+  await p.close();
+});
+
 run(T, process.argv[2]);

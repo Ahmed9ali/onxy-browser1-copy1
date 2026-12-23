@@ -219,6 +219,8 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (root.contains(host) || host.contains(root)) return false;
       if (host.nextElementSibling === root || root.previousElementSibling === host) return true;
       const hp = host.parentElement;
+      // AFTER the opener: a box that sits above it (a standing multi-select, a tips box) is never the list it opened
+      if (!(host.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
       if (hp && (hp.nextElementSibling === root || root.parentElement === hp)) return true;
       const hpp = hp && hp.parentElement;
       return !!(hpp && root.parentElement === hpp && hp.nextElementSibling === root);
@@ -287,7 +289,8 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       const floating = ctx.page || real || covers(root);
       if (!floating) return why("not a floating layer");
       if (!ctx.page && !real && textFields(root).length >= 2) return why("a form view (several text fields), not a list");
-      let rows = rowsOf(root, host);
+      // a list drawn INSIDE the control's own wrapper (<div class=relative> holding the box and the list): its rows are not "the control"
+      let rows = rowsOf(root, host && root !== host && host.contains && host.contains(root) ? null : host);
       // v45: a list with group headings splits into small groups of rows (xqa.io: 2 + 2 + 1): the options by role / class are the rows
       try { if (rows.length < 6) { const op = optionsOf(root); if (op.length > rows.length && op.length >= 3) rows = op; } } catch (_) {}
       // a country-code picker that offers ONE country (+27 only) is still a list of values: one row is accepted when the opener is a
@@ -666,8 +669,11 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       else {
         const self2 = this;
         // an old box far from the control is not what the tap opened; one right next to it may be (a list that opens on pointer-down)
-        const list = scanPopups(this.ctx).filter(function (i) { return !(self2.base && self2.base.has(i.root) && gapTo(self2.host, i.root) > 120); });
-        inf = list.length ? list[0] : null;
+        // a box that was on screen before the list could open is only a last resort (a list that opens on pointer-down): new boxes first
+        const list = scanPopups(this.ctx);
+        const fresh = list.filter(function (i) { return !(self2.base && self2.base.has(i.root)); });
+        const late = Date.now() - this.startedAt > 1000;
+        inf = fresh.length ? fresh[0] : (late ? list.filter(function (i) { return gapTo(self2.host, i.root) <= 120; })[0] || null : null);
         // the view navigated inside the app (a full page list): the whole page is the popup
         // only a control that is a picker (typed country / code / state..., a select-like widget) can open a LIST PAGE: a "Next" button that
         // navigates to a page of links is not a dropdown
@@ -675,6 +681,11 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       }
       if (inf) this._adopt(inf);
     } else if (this.state === "open" && this.info && !this.o.native) {
+      // adopted a box that was there all along, and now the real list shows up: that one is the popup
+      if (!this.o.page && this.base && this.base.has(this.info.root) && !this.picks.length) {
+        const base = this.base, newer = scanPopups(this.ctx).filter(function (i) { return !base.has(i.root); })[0];
+        if (newer) { this._adopt(newer); return; }
+      }
       const r = this.info.root, closed = !r.isConnected || !visible(r) || (this.o.page ? false : (r === document.body && visible(this.host)));
       if (closed) { if (!this._rerendered()) this.end("the popup closed"); }
       else if (this.o.page && this.o.openerUrl && location.href === this.o.openerUrl) this.end("back on the opener page");
@@ -687,7 +698,9 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (this.o.page || this.o.native) return false;
       const gone = !this.info.root.isConnected;
       const list = scanPopups(this.ctx);
-      const inf = list.find(function (x) { return x.near || covers(x.root); });
+      // never a box that was standing there before the control was tapped: the list that closed is closed
+      const base = this.base;
+      const inf = list.find(function (x) { return !(base && base.has(x.root)) && (x.near || covers(x.root)); });
       if (!inf || (!gone && inf.root === this.info.root)) return false;
       this.info = inf; this.log("the list was re-rendered by the page: still the same session (rows=" + inf.rows.length + ")");
       return true;
@@ -739,6 +752,12 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (this.state === "open" && this.info && !this.o.page) {
         const roots = [this.info.root, this.info.sheet].filter(function (x) { return !!x && x.isConnected; });
         for (let i = 0; i < path.length && !inPopup; i++) for (let k = 0; k < roots.length; k++) if (path[i] === roots[k] || roots[k].contains(path[i])) { inPopup = !(roots[k].contains(this.host)); break; }
+      }
+    } catch (_) {}
+    try {
+      if (!inPopup && !this.o.native && !this.o.page && this.host.contains && path[0] !== this.host && this.host.contains(path[0])) {
+        const inf = popupContaining(path[0], Object.assign({}, this.ctx, { quiet: true }));
+        if (inf && inf.root !== this.host && this.host.contains(inf.root) && floatingOf(inf.root)) { this._adopt(inf); inPopup = true; }
       }
     } catch (_) {}
     if (!inPopup) for (let i = 0; i < path.length; i++) {

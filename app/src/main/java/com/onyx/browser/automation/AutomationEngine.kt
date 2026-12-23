@@ -27,6 +27,8 @@ import androidx.lifecycle.MutableLiveData
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -944,10 +946,70 @@ object AutomationEngine {
         return JSONObject().put("ok", false).put("err", "the control still shows \"${c.optString("text")}\" after the pick (wanted \"$value\")")
     }
 
+    /** True only when the page answers that the mark is gone: a page that is busy (no answer) has not navigated. */
+    private suspend fun leftDocument(webView: WebView): Boolean =
+        evaluateJsSuspend(webView, "return window.__ddgNavMark ? 'y' : 'n';", 3000L).trim('"') == "n"
+
+    /**
+     * [execStep] for a step that may open another PAGE (a country picker that is a page of its own): the script dies with the old
+     * document and would never answer, so the call is given up as soon as the document is gone ({stage: "navigated"}).
+     */
+    private suspend fun execWatched(webView: WebView, kind: String, params: JSONObject, host: String?): JSONObject = coroutineScope {
+        markDoc(webView)
+        val call = async { execStep(webView, kind, params, host) }
+        while (call.isActive) {
+            delay(500)
+            if (call.isActive && leftDocument(webView)) {
+                call.cancel()
+                return@coroutineScope JSONObject().put("ok", false).put("stage", "navigated").put("err", "the page changed")
+            }
+        }
+        call.await()
+    }
+
+    /** The control opened its list as a new page: pick the row there, and wait for the form to come back. */
+    private suspend fun pickOnListPage(webView: WebView, step: RecordedStep, value: String, humanize: Boolean, multiIndex: Int): JSONObject {
+        suspend fun settle() { waitForPageReady(webView); ensureExecutor(webView) }
+        settle()
+        val params = fillParams(step, value, humanize, multiIndex = multiIndex)
+        var res = execWatched(webView, "pick", params, "")
+        var rounds = 0
+        while (res.optString("stage") == "scroll" && rounds++ < 40) {
+            val sw = res.optJSONObject("swipe") ?: break
+            if (!nativeSwipe(webView, sw)) break
+            delay(500)
+            res = execWatched(webView, "pick", params, "")
+        }
+        var chosen = res.optString("stage") == "navigated" || res.optBoolean("ok", false)
+        val n = res.optJSONObject("native")
+        if (!chosen && n != null) chosen = nativeTap(webView, n)
+        if (!chosen) {
+            markDoc(webView)
+            return JSONObject().put("ok", false).put("err", "could not pick on the list page: " + res.optString("err"))
+        }
+        // the row click leads back to the form: give it a moment to start, then wait for it
+        var waited = 0L
+        while (res.optString("stage") != "navigated" && waited < 2500L && !leftDocument(webView)) { delay(250); waited += 250 }
+        settle()
+        markDoc(webView)   // this navigation belongs to the step: the run must not treat it as a reload and redo earlier steps
+        val now = execStep(webView, "shown", fillParams(step, value, false), frameHostOf(step))
+        if (now.optBoolean("found", false) && now.optString("text").isNotBlank() && !now.optBoolean("match", false)) {
+            return JSONObject().put("ok", false).put("err", "picked on the list page, but the control shows \"${now.optString("text")}\" (wanted \"$value\")")
+        }
+        return JSONObject().put("ok", true).put("via", "list page")
+    }
+
     private suspend fun runFieldStep(webView: WebView, step: RecordedStep, value: String, humanize: Boolean, multiIndex: Int = -1): JSONObject {
         val host = frameHostOf(step)
         var verifyHost = host
-        var res = execStep(webView, "fill", fillParams(step, value, humanize, multiIndex = multiIndex), host)
+        val picker = VaultRepository.splitOrdinal(step.fieldType).first.let { it in PICKER_BASES && !it.startsWith("dob") }
+        var res = if (picker) execWatched(webView, "fill", fillParams(step, value, humanize, multiIndex = multiIndex), host)
+        else execStep(webView, "fill", fillParams(step, value, humanize, multiIndex = multiIndex), host)
+        if (picker && !res.optBoolean("ok", false)) {
+            // a page change that is only just starting: give it a moment before the page on screen is read as the old one
+            if (res.optString("stage") != "navigated") delay(700)
+            if (res.optString("stage") == "navigated" || leftDocument(webView)) return pickOnListPage(webView, step, value, humanize, multiIndex)
+        }
 
         // 1) The trigger of a custom list ignored dispatched clicks (the list never opened): tap it for real, then pick.
         if (!res.optBoolean("ok", false) && res.optString("stage") == "open") {
@@ -977,7 +1039,12 @@ object AutomationEngine {
                 tap != null -> nativeTap(webView, tap)
                 else -> false
             }
-            if (!acted) break
+            if (!acted) {
+                // say WHICH move the app refused: without the numbers a refused drag and a page that ignores drags look the same
+                val m = sw ?: tap
+                if (m != null) res.put("err", res.optString("err") + " (refused: x=${m.optInt("x")} y=${m.optInt("y")} to ${m.optInt("y2")}, dpr=${m.optDouble("dpr")}, view ${webView.width}x${webView.height})")
+                break
+            }
             delay(150)   // the page script waits for the wheel to settle itself
             res = execStep(webView, "fill", fillParams(step, value, humanize, multiIndex = multiIndex), host)
         }
@@ -1734,8 +1801,8 @@ object AutomationEngine {
             })();
         """.trimIndent()
         withContext(Dispatchers.Main) { webView.evaluateJavascript(wrapped, null) }
-        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        asyncBridge.pending.remove(callId)
+        // removed on cancel too: execWatched gives up a call whose document is gone
+        val result = try { withTimeoutOrNull(timeoutMs) { deferred.await() } } finally { asyncBridge.pending.remove(callId) }
         if (result == null) {
             Log.w(TAG, "evaluateJsSuspend timed out after ${timeoutMs}ms (page navigating, or AutomationAsync bridge not attached before the page loaded?)")
         }

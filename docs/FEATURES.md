@@ -110,3 +110,13 @@ Single source of truth for Onyx Browser capabilities and status.
 - Huawei-type wheels (old wheel module): a closed-loop controller drives the wheel from the page's own date text: it waits until nothing moves (the picture lags the text by about a second), reads the text, sizes the next real drag from what the last drag did, and shrinks the drag after an overshoot. It hands over to the older logic when the text does not follow the drags.
 - Choice steps are checked after the page script says ok: the control is read again (executor call "shown"); if it still shows other text the pick is repeated, then made with a real tap on the open list; a pick that cannot be confirmed is reported as skipped instead of finished. A failed pick writes the markup it faced to the log ("[run] diag ...").
 - Recorder: a focus that a tap just opened (a collapsed section) is no longer swallowed because of an unrelated earlier tap.
+
+### Round 8 notes (dropdowns, pickers, wheels)
+
+- **Recording a custom dropdown:** a box that was already on screen before the control was tapped (a standing multi-select, a tips box) is not
+  taken for its list, and a list drawn inside the control's own wrapper is read as a list.
+- **Floating labels:** a label drawn over an empty box counts as the box itself (one step, no extra "click the label" step).
+- **Multi-pick sheets (Cancel / Set):** a pick is proven by the row's own tick; a ticked row is never clicked again.
+- **A picker that opens as a new page:** replay notices the page change, picks the row on the new page and waits for the form to come back
+  (`AutomationEngine.pickOnListPage`).
+- **Wheels:** a column list longer than its window is never scrolled inside it, and every drag starts on the wheel.
