@@ -12,7 +12,7 @@ object DataGroupSuggester {
         for (st in steps) {
             if (st.kind != StepKind.Field || st.customValue.isNotBlank()) continue
             val (base, ord) = VaultRepository.splitOrdinal(st.fieldType)
-            if (base.endsWith("checkbox") || base == "choice" || base == "otp" || base == "anydate" || base.isBlank()) continue
+            if (base.endsWith("checkbox") || base == "choice" || base == "otp" || base.isBlank()) continue
             val b = if (base == "dobyear" || base == "dobmonth" || base == "dobday") "dob" else base
             out.add(if (ord > 1) b + ord else b)
         }
@@ -28,6 +28,30 @@ object DataGroupSuggester {
         val loose = group.name.lowercase().replace(Regex("[^a-z]"), "")
         if (base.length >= 4 && (loose == base + "s" || loose == base)) return true
         return group.entries.asSequence().take(60).any { VaultRepository.slotKey(VaultRepository.effectiveType(it, group.name)) == key }
+    }
+
+    /** A data pool that no chosen group serves, and the (1-based) steps of the script that need it. */
+    data class Missing(val pool: String, val label: String, val steps: List<Int>)
+
+    /**
+     * What [groups] (the ticked data and the default data) do not cover, step by step, so the person knows which dataset to make.
+     * A confirm box repeats the box above it (no data of its own), and a 2nd / 3rd date is served by the plain "dob" data too.
+     */
+    fun missing(steps: List<RecordedStep>, groups: List<VaultGroup>): List<Missing> {
+        val out = linkedMapOf<String, MutableList<Int>>()
+        steps.forEachIndexed { i, st ->
+            val pool = neededPools(listOf(st)).firstOrNull() ?: return@forEachIndexed
+            // neededPools sees one step only: the number of a 2nd date / e-mail is already part of the step's type
+            val (base, ord) = VaultRepository.splitOrdinal(pool)
+            if (base.startsWith("confirm")) return@forEachIndexed
+            val served = groups.any { matches(it, pool) || (ord > 1 && base == "dob" && matches(it, base)) }
+            if (!served) out.getOrPut(pool) { mutableListOf() }.add(i + 1)
+        }
+        return out.map { (pool, nums) ->
+            val (base, ord) = VaultRepository.splitOrdinal(pool)
+            val name = if (base == "unknown") "Unassigned field (assign a type)" else FieldTypeMapper.displayLabel(base) + if (ord > 1) " $ord" else ""
+            Missing(pool, name, nums)
+        }
     }
 
     /** Every group that could serve some pool of the script, in the order the groups were made. */

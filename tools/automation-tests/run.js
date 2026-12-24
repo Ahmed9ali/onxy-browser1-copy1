@@ -763,7 +763,66 @@ for (const [q, loc, pill] of [["", "zh-CN", true], ["?nopill", "zh-CN", false], 
 test("R9 types: father / mother name, referral code, ID number, nationality, date and time", async ({ open, sim }) => {
   const p = await open("newtypes.html");
   for (const id of ["#a", "#b", "#c", "#d", "#e", "#f", "#g"]) { await p.tap(id); await p.wait(700); await p.page.keyboard.press("Escape").catch(() => {}); }
-  await fin(p, sim, ["fatherName", "motherName", "referralCode", "idNumber", "nationality", "anyDate", "fullName"]);
+  await fin(p, sim, ["fatherName", "motherName", "referralCode", "idNumber", "nationality", "dob", "fullName"]);
+});
+
+for (const m of ["clip", "fade", "slide", "remove", "swap", "redraw", "inline"]) {
+  test("R10 zomato: after the country list closes (" + m + "), the phone box and the button are steps", async ({ open, sim }) => {
+    const p = await open("zomatoclosed.html?m=" + m);
+    await p.tap("#sel"); await p.wait(900);
+    await p.tap("#pop .row:nth-child(5)"); await p.wait(900);
+    await p.tap("#ph"); await p.wait(700);
+    await p.tap("#otp"); await p.wait(700);
+    await fin(p, sim, ["countryCode", "phone", "click"]);
+  });
+}
+
+test("R10 mrd: replaying a one-country picker that already shows the code is not a failure", async ({ open }) => {
+  const p = await open("onerowkeeps.html", { exec: true });
+  const r = await p.exec("fill", { id: "cc", css: "#cc", fieldType: "choice", wanted: "South Africa +27", tag: "div" });
+  need(r.ok, JSON.stringify(r));
+  await p.close();
+});
+
+for (const m of ["", "fade", "stays"]) {
+  test("R10 backdrop: tapping outside a popup " + (m === "stays" ? "that stays open adds nothing" : "that closes it is a step (" + (m || "hide") + ")"), async ({ open, sim }) => {
+    const p = await open("backdropclose.html?" + m);
+    await p.tap("#open"); await p.wait(500);
+    await p.page.touchscreen.tap(20, 20); await p.wait(2000);
+    await fin(p, sim, m === "stays" ? ["click"] : ["click", "click"]);
+  });
+}
+test("R10 backdrop: the recorded outside tap closes the popup on replay", async ({ open, sim }) => {
+  let p = await open("backdropclose.html");
+  await p.tap("#open"); await p.wait(500);
+  await p.page.touchscreen.tap(20, 20); await p.wait(1500);
+  const st = sim.steps[1]; need(st, "no close step");
+  await p.close();
+  p = await open("backdropclose.html", { exec: true });
+  await p.page.click("#open");
+  const r = await p.exec("click", { css: st.css, label: st.label, tag: "div" });
+  await p.wait(500);
+  need(r.ok && await p.page.evaluate(() => document.getElementById("m").classList.contains("h")), JSON.stringify(r) + " " + st.css);
+  await p.close();
+});
+
+test("R10 verification / SMS / e-mail code boxes are otp, also when a placeholder drawn over the box is tapped", async ({ open, sim }) => {
+  const p = await open("codeboxes.html");
+  for (const q of ["#sf", "#fy", "#hw .ph", "#hw2 .ph", "#ph", "#em", "#ref"]) { await p.tap(q); await p.wait(1400); }
+  await fin(p, sim, ["otp", "otp", "otp", "otp", "phone", "confirmEmail", "referralCode"]);
+});
+
+test("R10 date and time: the date comes from the dob value, the time from the dataset or made up", async ({ open }) => {
+  const p = await open("datetime.html", { exec: true });
+  const val = (id) => p.page.evaluate((i) => document.getElementById(i).value, id);
+  const fill = (id, wanted) => p.exec("fill", { id, css: "#" + id, fieldType: "dob", wanted, tag: "input" });
+  await fill("dt", "15/06/1995"); need(/^1995-06-15T\d\d:\d\d$/.test(await val("dt")), await val("dt"));
+  await fill("dt", "15/06/1995 2:30 pm"); need((await val("dt")) === "1995-06-15T14:30", await val("dt"));
+  await fill("wk", "15/06/1995"); need((await val("wk")) === "1995-W24", await val("wk"));
+  await fill("tx", "15/06/1995 09:05"); need((await val("tx")) === "15/06/1995 09:05", await val("tx"));
+  await fill("d", "15/06/1995 09:05"); need((await val("d")) === "1995-06-15", await val("d"));
+  await fill("p", "15/06/1995 09:05"); need((await val("p")) === "15/06/1995", await val("p"));
+  await p.close();
 });
 
 run(T, process.argv[2]);

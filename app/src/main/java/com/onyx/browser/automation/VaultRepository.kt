@@ -46,12 +46,12 @@ data class ActiveAutomationProfile(
         val (baseKey, ordinal) = VaultRepository.splitOrdinal(looksLike)
         if (ordinal > 1) {
             fields[baseKey + ordinal]?.let { if (it.isNotBlank()) return it }
-            lists[baseKey]?.getOrNull(ordinal - 1)?.let { if (it.isNotBlank()) return it }
-            // 2nd date of birth: day / month / year come out of the "dob2" value (or the 2nd plain "dob" value).
-            // They are NEVER taken from the first date: two dates of birth must differ.
+            // Dates: a 2nd / 3rd date box uses its own pool ("dob2"), else the caller takes the plain "dob" value.
+            // It never takes the NEXT entry of "dob": that is another run's data.
+            if (!baseKey.startsWith("dob")) lists[baseKey]?.getOrNull(ordinal - 1)?.let { if (it.isNotBlank()) return it }
             val part = when (baseKey) { "dobyear" -> 'y'; "dobmonth" -> 'm'; "dobday" -> 'd'; else -> null }
             if (part != null) {
-                val src = fields["dob$ordinal"] ?: lists["dob"]?.getOrNull(ordinal - 1)
+                val src = fields["dob$ordinal"] ?: return null
                 return datePartOfDob(src, part)
             }
             if (baseKey == "dob") return null
@@ -391,7 +391,7 @@ object VaultRepository {
             val extra = mutableMapOf<String, Int>()
             for (nk in needs.keys) {
                 val (b, o) = splitOrdinal(nk)
-                if (o > 1 && nk !in poolsPresent) extra[b] = (extra[b] ?: 0) + 1
+                if (o > 1 && !b.startsWith("dob") && nk !in poolsPresent) extra[b] = (extra[b] ?: 0) + 1
             }
             val groupConsumed = mutableListOf<Int>()
             val maxBucketSize = byType.values.maxOfOrNull { it.size } ?: 1
@@ -524,6 +524,7 @@ object VaultRepository {
 
     // v47: the regexes and the alias table are built ONCE. normalizeFieldKey / splitOrdinal run for every entry of every group (suggesting groups for a
     // script, the run screen's "unused left"); compiling 4 regexes and building ~30 lists per call froze the app on groups of hundreds of entries.
+    private val DATE_THEN_HOUR = Regex("\\d{1,4}[/.\\-]\\d{1,2}[/.\\-]\\d{1,4}[ T]+\\d{1,2}$")
     private val NORM_TOKEN_RX = Regex("\\b(input|field|box|form|text|number)\\b")
     private val NORM_DIGITS_RX = Regex("\\d+")
     private val NORM_SEPS_RX = Regex("[_\\-\\s/\\\\.,&+|]+")
@@ -549,7 +550,6 @@ object VaultRepository {
         "idnumber" to listOf("idnumber", "id", "idno", "nationalid", "nationalidnumber", "identitynumber", "idcard"),
         "passportnumber" to listOf("passportnumber", "passport", "passportno"),
         "nationality" to listOf("nationality", "citizenship"),
-        "anydate" to listOf("anydate"),
         "username" to listOf("username", "userid", "user", "login", "handle"),
         "message" to listOf("message", "yourmessage", "comments", "comment", "body", "description", "bio", "inquiry"),
         "subject" to listOf("subject", "title", "topic", "reason"),
@@ -586,7 +586,8 @@ object VaultRepository {
 
         rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
             val colonParts = line.split(":", limit = 2)
-            if (colonParts.size == 2 && colonParts[0].trim().length in 2..25 && !colonParts[0].contains("@")) {
+            if (colonParts.size == 2 && colonParts[0].trim().length in 2..25 && !colonParts[0].contains("@") &&
+                !DATE_THEN_HOUR.containsMatchIn(colonParts[0])) {   // "15/06/1995 14:30" is one value, not "key: value"
                 val key = slotKey(colonParts[0])
                 val value = colonParts[1].trim()
                 if (value.isNotEmpty()) {

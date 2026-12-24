@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v47";
+  const VERSION = "v48";
   const DEBUG = true;
 
   function log() {
@@ -763,9 +763,8 @@
     const role = (el.getAttribute("role") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
     const c = (own + " " + context + " " + freshContext).replace(/\s+/g, " ").trim();
-    // v47: a box that takes a date AND a time (or a month / week) is a date to make up, unless it is about a birth
-    if (tag === "input" && /^(datetime-local|month|week)$/.test(String(el.getAttribute("type") || "").toLowerCase()))
-      return /\b(birth|dob|birthday)\b/i.test(c) ? "dob" : "anyDate";
+    // a box that takes a date AND a time (or a month / week) is a date box: its date comes from the dob data
+    if (tag === "input" && /^(datetime-local|month|week)$/.test(String(el.getAttribute("type") || "").toLowerCase())) return "dob";
 
     const ownText = (el.innerText || el.textContent || el.value || "").replace(/\s+/g, " ").trim();
     if (el.id === "selectedCountry" || /hwid-selectedCountryName/i.test(own) || /selectedcountry/i.test(own)) return "country";
@@ -1012,8 +1011,22 @@
     } catch (_) {}
     return null;
   }
+  // v48: ONE box for a code that is sent to the person ("SMS code", "Email verification code", "请输入验证码"). Checked before e-mail /
+  // phone / confirm rules: "Email verification code" was "Confirm Email". The box's own words decide; the caption beside it only when it has none.
+  const CODE_WORDS = /\b(?:verification|verify|confirmation|authentication|activation|security|sms|e-?mail|text message)\s*code\b|\bcode\s+(?:from|sent (?:to|by|via))\b|\bone[\s-]?time\s*(?:code|pass(?:word|code)?|pin)\b|\botp\b|验证码|驗證碼|校验码|校驗碼|動態碼|动态码|인증\s*(?:번호|코드)|認証コード|確認コード|код (?:подтверждения|из смс)|c[oó]digo de (?:verificaci[oó]n|verifica[cç][aã]o|confirmaci[oó]n)|code de (?:v[eé]rification|confirmation)|best[aä]tigungscode|do[gğ]rulama kodu|رمز التحقق/i;
+  function codeBox(el) {
+    try {
+      if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") || !/^(text|tel|number|password|textarea|)$/.test(String(el.type || "").toLowerCase())) return false;
+      let lab = ""; try { lab = getLabel(el) || ""; } catch (_) {}
+      const said = [lab, el.getAttribute("placeholder"), el.getAttribute("aria-label"), splitWords((el.getAttribute("name") || "") + " " + (el.id || ""))].filter(Boolean).join(" ").trim();
+      const bare = [el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.labels && el.labels.length ? lab : ""].filter(Boolean).join("").trim();
+      const all = bare ? said : said + " " + localContext(el, true);
+      return CODE_WORDS.test(all) && !/\b(card|cvv|cvc|country|area|zip|postal|promo|coupon|referr?al|invit)/i.test(all);
+    } catch (_) { return false; }
+  }
   function classify(el) {
     try { if (otpBoxes(el) || (el.tagName === "INPUT" && /one-time-code/.test(String(el.autocomplete || el.getAttribute("autocomplete") || "")))) return "otp"; } catch (_) {}
+    if (codeBox(el)) return "otp";
     { const sl = searchListDateType(el); if (sl) return sl; }
     const tag = (el.tagName || "").toLowerCase();
     // v36: a link that leaves the page (a search result "Age Calculator - Birthday...") is a click, whatever words its text holds
@@ -1613,6 +1626,44 @@
       sendToBridge(pl, tp.el);
     } catch (_) {}
   }
+  // v48: a popup that is closed by tapping the dark area around it. The tap is on no control, so it was dropped and the replay ended with
+  // the popup still open. It is a step only when that tap PROVABLY closed it: the full-screen layer tapped is gone a moment later.
+  function backdropTap(el, pt) {
+    try {
+      if (!el || !el.getBoundingClientRect || el === document.body || el === document.documentElement) return false;
+      const r = el.getBoundingClientRect(), vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+      let layer = false;
+      if (el.tagName === "DIALOG") layer = !!el.open && !!pt && (pt.x < r.left || pt.x > r.right || pt.y < r.top || pt.y > r.bottom);   // ::backdrop
+      else { const st = getComputedStyle(el); layer = (st.position === "fixed" || st.position === "absolute") && r.width >= vw * 0.9 && r.height >= vh * 0.8; }
+      if (!layer) return false;
+      const css = getCssSelector(el), xpath = getXPath(el);
+      const gone = function () {
+        if (!el.isConnected) return true;
+        if (el.tagName === "DIALOG") return !el.open;
+        const s2 = getComputedStyle(el);
+        return !DD.visible(el) || s2.opacity === "0" || s2.pointerEvents === "none";
+      };
+      let tries = 0;
+      const check = function () {
+        if (!S.active) return;
+        if (!gone()) { if (++tries < 3) setTimeout(check, 400); else ignore("IGNORED (tap): the layer stayed: not a popup that closes on an outside tap", null); return; }
+        const label = "Close popup";
+        const pl = {
+          fid: newFid(), kind: "ClickNext", tag: el.tagName.toLowerCase(), domType: "", name: "", domId: el.id || "", placeholder: "",
+          ariaLabel: el.getAttribute("aria-label") || "", role: (el.getAttribute("role") || "").toLowerCase(), autocomplete: "", contextLabel: label,
+          cssSelector: css, xpath: xpath, looksLike: "", frameHost: IS_TOP ? "" : frameKey(), frameDepth: IS_TOP ? 0 : frameDepth(),
+          frameUrl: IS_TOP ? "" : String(location.href).slice(0, 200), displayLabel: label, wheel: false, chosen: "", buttonLabel: label, verified: true,
+        };
+        pl.seq = ++S.seq;
+        S.pending.set(pl.seq, { el: el, label: label });
+        S.captured++;
+        log("CAPTURED (tap outside a popup that closed it):", pl.tag);
+        sendToBridge(pl, el);
+      };
+      setTimeout(check, 350);
+      return true;
+    } catch (_) { return false; }
+  }
   // the boxes on screen when the last tap landed, and whether that tap was on a button or a link
   let tapSnap = null;
   function snapInputs(target) {
@@ -1690,6 +1741,7 @@
 
       // an open dropdown session owns every tap inside its popup (row, search box, index letter, close) and the control itself.
       // A tap outside ends the session and is an ordinary tap: nothing outside an open list is ever swallowed.
+      const hadSession = !!SESSION;   // a tap that only closes a dropdown list is not a step
       if (SESSION) {
         const who = SESSION.owner(path);
         if (who === "popup") {
@@ -1780,6 +1832,7 @@
         return;
       }
       if (actual && isSearchBox(actual) && (SESSION || pickerTappedRecently() || (RECENT && Date.now() - RECENT.t < 90000))) { ignore("IGNORED (" + src + "): the search box of the list a picker just opened", actual); return; }
+      if (!actual && src !== "focusin" && !hadSession && backdropTap(path[0], tapPoint(e))) return;
       if (!actual) { if (src !== "focusin") rememberPlainTap(path); ignore("IGNORED (" + src + "): no interactive target, tapped " + describe(path[0]), path[0]); return; }
       // Hidden / not-visible / grayed fields ARE recorded: the replay gives them a value and enables them. Only a plain
       // <input type=hidden> (no field a person could fill) and elements that are gone are skipped.
@@ -1881,7 +1934,7 @@
         lastFieldContext = inferredType.indexOf("dob") === 0 ? "date of birth dob" : inferredType;
         lastFieldContextAt = Date.now();
       }
-      const isDatePart = ["dob", "dobYear", "dobMonth", "dobDay", "anyDate"].indexOf(inferredType) !== -1;
+      const isDatePart = ["dob", "dobYear", "dobMonth", "dobDay"].indexOf(inferredType) !== -1;
       // v21: "state" added so custom state/province dropdowns are Fields, not ClickNext
       const isSemanticPicker = ["country", "countryCode", "currency", "state"].indexOf(inferredType) !== -1;
       const clickOnly = inferredType === "clickonly";

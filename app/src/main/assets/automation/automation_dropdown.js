@@ -759,8 +759,33 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     document.addEventListener("visibilitychange", onWin);
   };
   // who does this tap belong to? "popup" (inside the open list), "host" (the control again), or null (outside: not ours)
+  Session.prototype.listClosed = function (path) {
+    try {
+      if (this.state !== "open" || !this.info || this.multi || this.o.native || !this.picks.length || !this.info.rows.length) return false;
+      const host = this.host, rows = this.info.rows;
+      if (path.some(function (n) { return n === host || rows.indexOf(n) >= 0; })) return false;   // the control again, or a row
+      const showing = function (r) {
+        if (!r.isConnected || !visible(r)) return false;
+        const b = r.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+        if (b.width < 2 || b.height < 2 || x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+        const hit = r.ownerDocument.elementFromPoint(x, y);
+        return !!hit && (hit === r || r.contains(hit) || hit.contains(r));
+      };
+      if (rows.some(showing)) return false;
+      // a list that redraws its rows (search, index letter) is still open: look at what the root holds now
+      const root = this.info.root;
+      if (root.isConnected && root !== document.body && visible(root)) {
+        const now = popupInfo(root, Object.assign({}, this.ctx, { quiet: true }));
+        if (now && now.rows.some(showing)) return false;
+      }
+      return true;
+    } catch (_) { return false; }
+  };
   Session.prototype.owner = function (path) {
     if (this.dead) return null;
+    // v48: a value was picked and the list is GONE (hidden, emptied, scrolled away, or the page redrew the control): the dropdown is over, so
+    // the phone box and the button after it are ordinary steps, whatever wrapper (or whole page) had been taken for the list (zomato)
+    if (this.listClosed(path)) { this.end("the list has closed"); return null; }
     // v46: the list is drawn INSIDE the control's own wrapper (<div class=relative> holding the box and the list): a tap on a row is a tap in the
     // popup, not on "the dropdown control again". The popup root (and the sheet around a Cancel / Set picker) wins over the host.
     let inPopup = false;

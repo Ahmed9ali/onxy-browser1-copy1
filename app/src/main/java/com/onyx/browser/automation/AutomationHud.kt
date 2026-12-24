@@ -448,10 +448,23 @@ private fun HudRunSetupPanel() {
             } else if (selectedGroups.isEmpty() && AutomationEngine.hudChoosingData) {
                 Text("Picking data…", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
             } else if (selectedGroups.isEmpty()) {
-                Text("Data not selected. Edit script to assign data.", color = Color.Red, fontSize = 13.sp)
+                Text("Data not selected. Create the missing data below, or edit the script to assign data.", color = Color.Red, fontSize = 13.sp)
             } else {
                 Box(modifier = Modifier.fillMaxWidth().background(AutomationTheme.colors.backgrounds.background, RoundedCornerShape(8.dp)).padding(12.dp)) {
                     Text(selectedGroups.joinToString(", "), fontFamily = VarelaRound, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            // which dataset is missing, and for which steps (groups are read here so a dataset made just now drops off the list)
+            val allGroups = VaultRepository.groups.value
+            val missingData = remember(script, selectedGroups, selectedDefaultGroup, allGroups) {
+                DataGroupSuggester.missing(script.steps, allGroups.filter { it.name in selectedGroups || it.name == selectedDefaultGroup })
+            }
+            if (needsData && !AutomationEngine.hudChoosingData && missingData.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                missingData.forEach { m ->
+                    val where = (if (m.steps.size == 1) "step " else "steps ") + m.steps.joinToString(", ")
+                    val how = if (m.pool == "unknown") "" else " (dataset \"${m.pool}\")"
+                    Text("Missing: ${m.label}$how — $where", color = Color.Red, fontSize = 12.sp)
                 }
             }
             

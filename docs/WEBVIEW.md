@@ -159,6 +159,11 @@ override fun onCreateWindow(
 }
 ```
 
+### 4.3 JavaScript Dialogs (`alert`, `confirm`, `prompt`, `beforeunload`)
+`BrowserWebChromeClient` passes `onJsAlert`, `onJsConfirm`, `onJsPrompt` and `onJsBeforeUnload` to `AutomationEngine.onPageDialog`. A dialog that
+nobody answers blocks the page's JavaScript, so during a replay the engine answers it at once, and while recording it shows its own dialog and
+keeps the answer on the recorded step (`RecordedStep.dialogAnswer`). At any other time the default WebView dialog is used.
+
 ---
 
 ## 5. JavaScript Bridge & IPC Security

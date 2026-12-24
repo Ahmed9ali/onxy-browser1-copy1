@@ -23,6 +23,8 @@ data class RecordedStep(
     val index: Int = -1,
 
     val customValue: String = "",
+    /** How a popup this step opened was answered while recording: "ok", "cancel", "text:..." ("" = OK). */
+    val dialogAnswer: String = "",
     /** Choice steps: name of a My Data field to take the option from. Blank = always pick the recorded option. */
     val dataKey: String = "",
 
@@ -61,6 +63,7 @@ data class RecordedStep(
         put("xpath", xpath)
         put("index", index)
         put("customValue", customValue)
+        put("dialogAnswer", dialogAnswer)
         put("dataKey", dataKey)
         put("loopFromId", loopFromId)
         put("loopToId", loopToId)
@@ -88,6 +91,7 @@ data class RecordedStep(
             xpath = json.optString("xpath"),
             index = json.optInt("index", -1),
             customValue = json.optString("customValue", ""),
+            dialogAnswer = json.optString("dialogAnswer", ""),
             dataKey = json.optString("dataKey", ""),
             loopFromId = json.optString("loopFromId", ""),
             loopToId = json.optString("loopToId", ""),
@@ -119,7 +123,6 @@ object FieldTypeMapper {
         Option("message", "Message"), Option("subject", "Subject"),
         Option("dob", "Date of Birth"), Option("dobyear", "Birth Year"),
         Option("dobmonth", "Birth Month"), Option("dobday", "Birth Day"),
-        Option("anydate", "Date (not birth)"),
         Option("currency", "Currency"), Option("gender", "Gender"),
         Option("address", "Address"), Option("city", "City"),
         Option("state", "State"), Option("zip", "Zip / Postal Code"),
@@ -144,7 +147,7 @@ object FieldTypeMapper {
         "countrycode" to "countrycode", "address" to "address", "company" to "company",
         "jobtitle" to "jobtitle", "website" to "website", "choice" to "choice", "phone" to "phone", "confirmphone" to "confirmphone",
         "fathername" to "fathername", "mothername" to "mothername", "referralcode" to "referralcode", "promocode" to "promocode",
-        "idnumber" to "idnumber", "passportnumber" to "passportnumber", "nationality" to "nationality", "anydate" to "anydate",
+        "idnumber" to "idnumber", "passportnumber" to "passportnumber", "nationality" to "nationality",
         "otp" to "otp", "termscheckbox" to "termscheckbox", "checkbox" to "checkbox", "text" to "text",
     )
 

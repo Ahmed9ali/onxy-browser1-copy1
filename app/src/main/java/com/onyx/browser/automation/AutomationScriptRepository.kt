@@ -37,11 +37,22 @@ data class AutomationScript(
     }
 
     companion object {
+        /** Scripts saved with the old "anydate" type: those boxes are the page's 1st / 2nd / 3rd date field ("dob", "dob2"...). */
+        private fun datesAsDob(steps: List<RecordedStep>): List<RecordedStep> {
+            var dates = 0
+            return steps.map { st ->
+                val base = VaultRepository.splitOrdinal(st.fieldType).first
+                if (st.kind != StepKind.Field || (base != "dob" && base != "anydate")) return@map st
+                dates++
+                if (base != "anydate") st else st.copy(fieldType = if (dates in 2..9) "dob$dates" else "dob")
+            }
+        }
+
         fun fromJson(json: JSONObject): AutomationScript {
             val stepsJson = json.optJSONArray("steps") ?: JSONArray()
-            val steps = (0 until stepsJson.length()).map {
+            val steps = datesAsDob((0 until stepsJson.length()).map {
                 RecordedStep.fromJson(stepsJson.getJSONObject(it))
-            }
+            })
             
             val groupsJson = json.optJSONArray("groupNames")
             val groupNames = if (groupsJson != null) {

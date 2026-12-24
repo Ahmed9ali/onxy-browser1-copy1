@@ -121,6 +121,20 @@ Single source of truth for Onyx Browser capabilities and status.
   (`AutomationEngine.pickOnListPage`).
 - **Wheels:** a column list longer than its window is never scrolled inside it, and every drag starts on the wheel.
 
+### Round 10 notes
+
+- **Page popups** (`alert`, `confirm`, `prompt`, "leave page?") no longer stall a replay. They are answered at once, as answered while recording
+  (OK when nothing was recorded; a prompt gets the typed text, else its default, else "test"), also for 10 s after the run for delayed popups.
+  While recording, the app shows its own dialog and stores the answer on the step that opened it.
+- **A popup closed by tapping outside it** records a "Close popup" click, only when that tap really removed the full-screen layer.
+- **Verification / SMS / e-mail code boxes** (also 验证码 and other languages) are `otp`: the run asks the person for the code.
+- **Dates:** the "Date (not birth)" type is gone. Every date box is `dob`, `dob2`, `dob3`. A `dob2` / `dob3` box uses its own dataset when there
+  is one, else the `dob` value. A date-and-time box takes the time written in the dataset (`15/06/1995 14:30`), else a random one. Scripts saved
+  with the old type are converted when loaded.
+- **Setup Run** lists each missing dataset with the numbers of the steps that need it.
+- A one-country picker that already shows the wanted code is no longer reported as a failed pick.
+- After a value is picked and its list is gone, later taps are not treated as taps inside that list.
+
 ### Round 9 notes
 
 - **A box is recorded only when it is tapped.** A box the page focuses by itself (the email box of a popup, the next page of a sign-up, a section

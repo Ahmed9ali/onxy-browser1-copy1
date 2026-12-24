@@ -396,8 +396,17 @@
   // returns {y,m,d} or null. A bare year becomes 1 January of that year.
   // two-digit year: 09 -> 2009, 99 -> 1999 (anything not in the future is taken as 20xx)
   function fullYear(yy) { return yy <= (new Date().getFullYear() % 100) ? 2000 + yy : 1900 + yy; }
+  var TIME_TAIL = /[ T]+(\d{1,2}):(\d{2})(?::\d{2})?\s*(?:([ap])\.?m\.?)?$/i;   // "15/06/1995 14:30", "... 2:30 pm"
+  // the time written after a date in a dataset, or null
+  function timeIn(s) {
+    var m = TIME_TAIL.exec(String(s || "").trim());
+    if (!m) return null;
+    var h = +m[1], min = +m[2];
+    if (m[3]) h = (h % 12) + (/p/i.test(m[3]) ? 12 : 0);
+    return h < 24 && min < 60 ? { h: h, min: min } : null;
+  }
   function parseDate(s) {
-    s = String(s || "").trim();
+    s = String(s || "").trim().replace(TIME_TAIL, "");
     var m;
     if ((m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/))) return ymd(m[1], m[2], m[3]);
     if ((m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/))) {
@@ -1450,13 +1459,16 @@
     }
     if (!row) return null;
     var before = DD.valueOf(trigger);
+    var rowCode = (String(DD.rowText(row) || "").match(/\+\s?\d{1,4}(?!\d)/) || [""])[0].replace(/\s/g, "");
     var res = await clickOption(row, trigger, p);
     if (res && res.ok && res.ticked) return res;   // the row itself shows the tick; the control only changes after "Set" / closing
     if (res && res.ok) {
       // the control must now show the value (or its popup must be gone): a click the page ignored is not a pick
       await sleep(200);
       var after = DD.valueOf(trigger);
-      if (!trigger.isConnected || after !== before || DD.norm(after).indexOf(DD.norm(wanted)) >= 0 || !info.root.isConnected || !DD.visible(info.root)) return res;
+      // the control already held this dial code (the only country of the list): nothing has to change (mrd.com: "+27")
+      var held = rowCode && (String(after).match(/\+\s?\d{1,4}(?!\d)/g) || []).some(function (c) { return c.replace(/\s/g, "") === rowCode; });
+      if (held || !trigger.isConnected || after !== before || DD.norm(after).indexOf(DD.norm(wanted)) >= 0 || !info.root.isConnected || !DD.visible(info.root)) return res;
       return { ok: false, stage: "option", err: "clicked \"" + wanted + "\" but the control still shows \"" + after + "\"" };
     }
     return res;
@@ -2910,11 +2922,16 @@
 
       var isDob = /^dob/.test(p.fieldType);
       var value = wanted;
-      if (type === "date" || type === "datetime-local" || type === "month") {
+      if (type === "date" || type === "datetime-local" || type === "month" || type === "week") {
         var d = parseDate(wanted);
         if (!d) return J({ ok: false, err: 'cannot read "' + wanted + '" as a date (use DD/MM/YYYY, YYYY-MM-DD or 15 Aug 1999)' });
         value = d.y + "-" + pad(d.m) + "-" + pad(d.d);
-        if (type === "datetime-local") value += "T00:00";
+        // the time: the one written in the dataset, else any time of the day
+        if (type === "datetime-local") { var tm = timeIn(wanted) || { h: 8 + Math.floor(Math.random() * 12), min: Math.floor(Math.random() * 60) }; value += "T" + pad(tm.h) + ":" + pad(tm.min); }
+        if (type === "week") {   // ISO week of that day
+          var th = new Date(Date.UTC(d.y, d.m - 1, d.d)); th.setUTCDate(th.getUTCDate() + 4 - (th.getUTCDay() || 7));
+          value = th.getUTCFullYear() + "-W" + pad(Math.ceil(((th - Date.UTC(th.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7));
+        }
         if (type === "month") value = d.y + "-" + pad(d.m);
       } else if (datePart(p)) {
         // a single month/day/year text box: write just that part
@@ -2926,6 +2943,9 @@
         var pd = parseDate(wanted);
         var shaped = pd ? (formatForPlaceholder(pd, el.getAttribute("placeholder") || "") || formatLikeSample(pd, el.value)) : null;
         if (shaped) value = shaped;
+        else value = value.replace(TIME_TAIL, "");
+        // a text box that asks for a date AND a time ("dd/mm/yyyy hh:mm")
+        if (/hh\s*:\s*mm/i.test(el.getAttribute("placeholder") || "")) { var tt = timeIn(wanted) || { h: 8 + Math.floor(Math.random() * 12), min: Math.floor(Math.random() * 60) }; value = value.replace(TIME_TAIL, "") + " " + pad(tt.h) + ":" + pad(tt.min); }
       }
 
       // a phone box that already shows the picked dial code ("+258"): type the number AFTER it, never over it (else the first digits of
@@ -2939,7 +2959,7 @@
       // (demoqa's react-datepicker) throw "Invalid time value", which unmounts the whole page: a white screen.
       if (keepPrefix) { value = keepPrefix + value; setValue(keepPrefix); } else if (!isDob) setValue("");
       if (!isDob) dispatch(el, "input");
-      if (p.humanize && !isDob && type !== "date" && type !== "datetime-local" && type !== "month") {
+      if (p.humanize && !isDob && type !== "date" && type !== "datetime-local" && type !== "month" && type !== "week") {
         var cur = keepPrefix;
         for (var i = keepPrefix.length; i < value.length; i++) { cur += value[i]; setValue(cur); dispatch(el, "input"); await sleep(50 + Math.random() * 80); }
       } else { setValue(value); dispatch(el, "input"); }

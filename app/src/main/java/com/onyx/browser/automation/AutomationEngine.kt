@@ -92,7 +92,7 @@ object AutomationEngine {
         "fathername", "mothername", "referralcode", "promocode", "idnumber", "passportnumber")
 
     // Picker-style controls that must always be recorded as Field steps, never as ClickNext.
-    private val FORCE_FIELD_TYPES = setOf("country", "countrycode", "currency", "state", "dob", "dobyear", "dobmonth", "dobday", "anydate")
+    private val FORCE_FIELD_TYPES = setOf("country", "countrycode", "currency", "state", "dob", "dobyear", "dobmonth", "dobday")
     /** Types the recorder knows but FieldTypeMapper may not: they are kept as they are instead of becoming "Assign". */
     private const val ASK_ME = "@ask"
     private val PASS_THROUGH_TYPES = setOf("website", "company", "choice", "checkbox")
@@ -256,6 +256,7 @@ object AutomationEngine {
     private fun updateState(newState: AutomationState) {
         _state.postValue(newState)
         hudState = newState
+        if (newState == AutomationState.COMPLETED) replayEndedAt = System.currentTimeMillis()
         if (newState != AutomationState.IDLE) hudVisible = true
     }
 
@@ -518,7 +519,7 @@ object AutomationEngine {
     fun scriptNeedsData(script: AutomationScript): Boolean = script.steps.any { st ->
         if (st.kind != StepKind.Field || st.customValue.isNotBlank()) return@any false
         val base = VaultRepository.splitOrdinal(st.fieldType).first
-        !(base.endsWith("checkbox") || base == "choice" || base == "anydate")
+        !(base.endsWith("checkbox") || base == "choice")
     }
 
     fun startSelectedScriptRun() {
@@ -657,7 +658,6 @@ object AutomationEngine {
         }
         val looksLike = slot.ifBlank { VaultRepository.slotKey(step.fieldType) }
         val (dateBase, dateOrdinal) = VaultRepository.splitOrdinal(looksLike)
-        if (dateBase == "anydate") return runDate(dateOrdinal)   // not a birth date: made up for the run, never taken from My Data
         val occurrence = 0
         val isDynamic = DYNAMIC_FIELDS.contains(VaultRepository.splitOrdinal(looksLike).first)
         val primary = if (isDynamic) recurringProfile else defaultProfile
@@ -666,6 +666,12 @@ object AutomationEngine {
         if (!v1.isNullOrBlank()) return v1
         val v2 = fallback?.resolveForField(looksLike, step.name, step.tag, occurrence)
         if (!v2.isNullOrBlank()) return v2
+        // a 2nd / 3rd date with no dataset of its own ("dob2") uses the date of birth data
+        if (dateBase.startsWith("dob") && dateOrdinal > 1) {
+            val first = primary?.resolveForField(dateBase, step.name, step.tag, 0)?.takeIf { it.isNotBlank() }
+                ?: fallback?.resolveForField(dateBase, step.name, step.tag, 0)
+            if (!first.isNullOrBlank()) return first
+        }
         // No date of birth in My Data and no default chosen: one adult date for the whole run (day / month / year boxes agree)
         if (VaultRepository.splitOrdinal(looksLike).first.startsWith("dob")) return runDob(VaultRepository.splitOrdinal(looksLike).second)
         return ""
@@ -686,16 +692,6 @@ object AutomationEngine {
             else (generatedDobs[n - 1] ?: runDobDate(n - 1)).plusDays(30L + r.nextInt(300))
         }
         return "%02d/%02d/%04d".format(date.dayOfMonth, date.monthValue, date.year)
-    }
-    // Other dates of one run (a start / end date, a date to compare with): a day soon after today, each one later than the one before
-    private val generatedDates = mutableMapOf<Int, java.time.LocalDate>()
-    private fun runDate(ordinal: Int): String {
-        var day = java.time.LocalDate.now()
-        for (i in 1..ordinal.coerceIn(1, 9)) {
-            val before = day
-            day = generatedDates.getOrPut(i) { before.plusDays(2L + java.util.Random().nextInt(20)) }
-        }
-        return "%02d/%02d/%04d".format(day.dayOfMonth, day.monthValue, day.year)
     }
     private val BIRTH_WORDS = Regex("birth|\\bdob\\b|born|\\bage\\b|bday", RegexOption.IGNORE_CASE)
     private val OTHER_DATE_WORDS = Regex("target|comparison|compare|appointment|booking|delivery|travel|event|meeting|schedule|reservation|current|today|deadline|due date", RegexOption.IGNORE_CASE)
@@ -744,7 +740,7 @@ object AutomationEngine {
             put("xpath", step.xpath)
             put("hints", JSONArray(hints))
             put("wanted", value)
-            put("fieldType", step.fieldType.lowercase().replace(Regex("(?<=[a-z])[2-9]$"), "").replace("anydate", "dob"))   // "dob2" -> "dob"; any date is typed like a date
+            put("fieldType", step.fieldType.lowercase().replace(Regex("(?<=[a-z])[2-9]$"), ""))   // "dob2" -> "dob"
             put("humanize", humanize)
             put("hudTop", hudPositionTop)
             if (skipOpen) put("skipOpen", true)
@@ -1136,7 +1132,6 @@ object AutomationEngine {
                 recentFilled.clear()
                 filledByBase.clear()
                 generatedDobs.clear()
-                generatedDates.clear()
             }
             // fields of the same type on one page (two dates of birth...) each need their own value
             // The 2nd one gets its own data pool: "dob", "dob2", "dob3"...
@@ -1146,7 +1141,7 @@ object AutomationEngine {
             for ((i, st) in script.steps.withIndex()) {
                 if (st.kind != StepKind.Field || st.customValue.isNotBlank()) continue
                 val (base, explicit) = VaultRepository.splitOrdinal(st.fieldType)
-                if (base.endsWith("checkbox") || base == "choice" || base == "anydate") continue   // carry no stored data
+                if (base.endsWith("checkbox") || base == "choice") continue   // carry no stored data
                 val ord = if (explicit > 1) explicit else (seenOfType[base] ?: 0) + 1
                 if (explicit <= 1) seenOfType[base] = ord
                 val slot = if (ord > 1) base + ord else base
@@ -1204,6 +1199,7 @@ object AutomationEngine {
             while (stepIdx < script.steps.size) {
                 loopJumpTo = -1
                 val step = script.steps[stepIdx]
+                dialogAnswer = step.dialogAnswer
                 if (!scope.isActive) {
                     Log.d(TAG, "runScriptExecution: scope cancelled at step $stepIdx")
                     return
@@ -2202,7 +2198,10 @@ object AutomationEngine {
                 learnedType != null -> learnedType
                 looksLike.lowercase() in PASS_THROUGH_TYPES -> looksLike.lowercase()
                 else -> FieldTypeMapper.normalizeLooksLike(looksLike)
-            }.let { if (it == "dob" && learnedType == null && isOtherDate(obj.optString("displayLabel", ""), name, domId)) "anydate" else it }
+            }
+            // a date box that is not about a birth ("Check-in", "Date and time") is still a date field (dob, dob2...), but keeps the page's words as its name
+            val otherDate = basePlain == "dob" && learnedType == null && (isOtherDate(obj.optString("displayLabel", ""), name, domId) ||
+                (obj.optString("domType").lowercase() in setOf("datetime-local", "month", "week") && !BIRTH_WORDS.containsMatchIn("${obj.optString("displayLabel", "")} $name $domId")))
             val baseNow = VaultRepository.splitOrdinal(basePlain).first
             val curUrl = webViewOfTab(tabId)?.url.orEmpty()
             // the same dropdown again: same type + same frame + same selector (or same label on the same origin, or within 1.5 s: zomato's flag and +NN are two taps of ONE control)
@@ -2260,12 +2259,12 @@ object AutomationEngine {
                 plainType == "checkbox" -> FieldTypeMapper.fieldRowLabel("checkbox", obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
                 plainType == "choice" -> "Choose " + choiceLabel(obj, chosenNow)
                 // any other date ("Start date", "Check-in", "Target comparison date") is named by the page's own words, not "Date Of Birth"
-                plainType == "anydate" && obj.optString("displayLabel", "").isNotBlank() ->
+                otherDate && obj.optString("displayLabel", "").isNotBlank() ->
                     obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim().take(40) + " Input"
                 else -> FieldTypeMapper.fieldRowLabel(plainType, obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
             }
             if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" && tickName.isBlank() &&
-                !(plainType == "anydate" && obj.optString("displayLabel", "").isNotBlank())) {
+                !(otherDate && obj.optString("displayLabel", "").isNotBlank())) {
                 rawLabel = if (rawLabel.endsWith(" Input")) rawLabel.removeSuffix(" Input") + " $ordinal Input" else "$rawLabel $ordinal"
             }
             val displayLabel = sanitizeString(rawLabel, 100)
@@ -2381,6 +2380,55 @@ object AutomationEngine {
     private fun learnFrom(step: RecordedStep?, type: String) {
         if (step == null || step.kind != StepKind.Field) return
         LearnedTypes.learn(VaultRepository.learnedPrefs(), currentHost(), step.name, step.domId, step.placeholder, step.ariaLabel, type)
+    }
+
+    /** The answer the replay gives to the next popup: what was answered at this step while recording ("" = OK). */
+    private var dialogAnswer = ""
+    private var replayEndedAt = 0L
+
+    /**
+     * A JavaScript alert / confirm / prompt / leave-page popup. Returns true when the automation deals with it.
+     * Replay: answered at once, as recorded (OK when nothing was recorded), also shortly after the run for popups on a timer.
+     * Recording: our own dialog is shown, and the answer is stored on the step that caused it.
+     */
+    fun onPageDialog(webView: android.webkit.WebView?, kind: String, message: String?, defaultValue: String?, result: android.webkit.JsResult?): Boolean {
+        if (result == null) return false
+        val replaying = hudState !in setOf(AutomationState.IDLE, AutomationState.PAUSED, AutomationState.COMPLETED, AutomationState.ERROR) ||
+            (hudState == AutomationState.COMPLETED && System.currentTimeMillis() - replayEndedAt < 10_000L)
+        if (replaying) {
+            val answer = if (kind == "unload") "" else dialogAnswer
+            Log.d(TAG, "page popup ($kind) answered by the replay: ${answer.ifBlank { "OK" }}")
+            when {
+                answer == "cancel" -> result.cancel()
+                result is android.webkit.JsPromptResult -> result.confirm(if (answer.startsWith("text:")) answer.removePrefix("text:") else defaultValue.orEmpty().ifBlank { "test" })
+                else -> result.confirm()
+            }
+            return true
+        }
+        val context = webView?.context ?: return false
+        if (hudMode != HudMode.Recording || kind == "unload") return false
+        return try {
+            val input = if (kind == "prompt") android.widget.EditText(context).apply { setText(defaultValue.orEmpty()) } else null
+            fun answered(value: String) {
+                hudRecordedSteps.lastOrNull()?.let { last -> hudRecordedSteps = hudRecordedSteps.map { if (it.id == last.id) it.copy(dialogAnswer = value) else it } }
+            }
+            val builder = android.app.AlertDialog.Builder(context)
+                .setMessage(message.orEmpty())
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    if (result is android.webkit.JsPromptResult) {
+                        val typed = input?.text?.toString().orEmpty()
+                        answered("text:$typed"); result.confirm(typed)
+                    } else { answered("ok"); result.confirm() }
+                }
+                .setOnCancelListener { answered("cancel"); result.cancel() }
+            if (input != null) builder.setView(input)
+            if (kind != "alert") builder.setNegativeButton(android.R.string.cancel) { _, _ -> answered("cancel"); result.cancel() }
+            builder.show()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "page popup: could not show our dialog: ${e.message}")
+            false
+        }
     }
 
     fun assignFieldTypeToStep(id: String, canonicalType: String) {
