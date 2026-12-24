@@ -128,9 +128,8 @@ Single source of truth for Onyx Browser capabilities and status.
   While recording, the app shows its own dialog and stores the answer on the step that opened it.
 - **A popup closed by tapping outside it** records a "Close popup" click, only when that tap really removed the full-screen layer.
 - **Verification / SMS / e-mail code boxes** (also 验证码 and other languages) are `otp`: the run asks the person for the code.
-- **Dates:** the "Date (not birth)" type is gone. Every date box is `dob`, `dob2`, `dob3`. A `dob2` / `dob3` box uses its own dataset when there
-  is one, else the `dob` value. A date-and-time box takes the time written in the dataset (`15/06/1995 14:30`), else a random one. Scripts saved
-  with the old type are converted when loaded.
+- **Dates:** the "Date (not birth)" type is gone. Every date box is `dob`, `dob2`, `dob3`, and each takes its own value (see Round 11). A date-and-time box takes the time
+  written in the dataset (`15/06/1995 14:30`), else a random one. Scripts saved with the old type are converted when loaded.
 - **Setup Run** lists each missing dataset with the numbers of the steps that need it.
 - A one-country picker that already shows the wanted code is no longer reported as a failed pick.
 - After a value is picked and its list is gone, later taps are not treated as taps inside that list.
@@ -149,3 +148,13 @@ Single source of truth for Onyx Browser capabilities and status.
 - **Data groups:** a group made after a script was saved is ticked for it if nothing ticked serves that field; a script that needs no data shows
   its groups collapsed; Setup Run says "Picking data…" while the choice is being made.
 
+### Round 11 notes
+
+- **One value per date box:** `dob2` / `dob3` use their own dataset when there is one; otherwise they take the next value of the `dob` dataset
+  (each value used counts as used). Only when `dob` has no value left is the first one repeated.
+- **Message dialogs:** a heading, a message and a button bar are not the rows of a list. Their buttons record as clicks, and an outside tap that
+  closes the dialog is a step even right after the button that opened it.
+- **A picker that redraws itself** (a new element replaces the control, the list sits inside the surrounding box) is followed, and the taps after
+  the list closes are steps again.
+- **One-country picker:** replay reads the dial code from the whole option, not only from the country name, so an unchanged "+27" is a success.
+- **Masked phone boxes** that hold fewer digits than the dataset number count as filled when the box is full (phone types only).

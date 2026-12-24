@@ -46,8 +46,8 @@ data class ActiveAutomationProfile(
         val (baseKey, ordinal) = VaultRepository.splitOrdinal(looksLike)
         if (ordinal > 1) {
             fields[baseKey + ordinal]?.let { if (it.isNotBlank()) return it }
-            // Dates: a 2nd / 3rd date box uses its own pool ("dob2"), else the caller takes the plain "dob" value.
-            // It never takes the NEXT entry of "dob": that is another run's data.
+            // Dates: a 2nd / 3rd date box has its value in fields["dob2"] (its own pool, or the next "dob" entry taken by
+            // acquireMergedProfile). Nothing there means "dob" ran out of values: the caller then reuses the first one.
             if (!baseKey.startsWith("dob")) lists[baseKey]?.getOrNull(ordinal - 1)?.let { if (it.isNotBlank()) return it }
             val part = when (baseKey) { "dobyear" -> 'y'; "dobmonth" -> 'm'; "dobday" -> 'd'; else -> null }
             if (part != null) {
@@ -391,7 +391,7 @@ object VaultRepository {
             val extra = mutableMapOf<String, Int>()
             for (nk in needs.keys) {
                 val (b, o) = splitOrdinal(nk)
-                if (o > 1 && !b.startsWith("dob") && nk !in poolsPresent) extra[b] = (extra[b] ?: 0) + 1
+                if (o > 1 && nk !in poolsPresent) extra[b] = (extra[b] ?: 0) + 1
             }
             val groupConsumed = mutableListOf<Int>()
             val maxBucketSize = byType.values.maxOfOrNull { it.size } ?: 1
@@ -422,6 +422,14 @@ object VaultRepository {
         }
 
         if (!anyFound) return null
+
+        // a 2nd / 3rd date with no dataset of its own takes the NEXT value of "dob": with dob, dob2, dob3 on a page and only a
+        // "dob3" dataset, dob2 gets the 2nd "dob" value; with only a "dob2" dataset, dob3 gets the 2nd one (ranks, not numbers)
+        var dobRank = if ("dob" in needs) 1 else 0
+        for (nk in needs.keys.filter { val (b, o) = splitOrdinal(it); b == "dob" && o > 1 && it !in poolsPresent }.sortedBy { splitOrdinal(it).second }) {
+            chosenLists["dob"]?.getOrNull(dobRank)?.let { chosenFields[nk] = it }
+            dobRank++
+        }
 
         chosenFields["password"]?.let { pwd -> chosenFields["confirmpassword"] = pwd }
         chosenFields["email"]?.let { mail -> chosenFields["confirmemail"] = mail }

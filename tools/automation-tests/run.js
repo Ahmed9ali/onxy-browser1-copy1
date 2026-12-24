@@ -825,4 +825,46 @@ test("R10 date and time: the date comes from the dob value, the time from the da
   await p.close();
 });
 
+test("R11 zomato: a country picker that redraws itself inside the login box: phone box and button are steps after the pick", async ({ open, sim }) => {
+  const p = await open("zomatomodal.html");
+  await p.tap(".cc"); await p.wait(1500);
+  await p.tap("#list .row:nth-child(3)"); await p.wait(1200);
+  await p.tap("#ph"); await p.wait(1000);
+  await p.tap("#otp"); await p.wait(1000);
+  await fin(p, sim, ["countryCode", "phone", "click"]);
+});
+
+test("R11 dialogs: the buttons of a popup dialog are clicks, never a choice; the outside tap that closes one is a step", async ({ open, sim }) => {
+  const p = await open("dialogboxes.html");
+  await p.tap("#o1"); await p.wait(450); await p.tap("#got"); await p.wait(1500);
+  await p.tap("#o2"); await p.wait(450); await p.tap("#can"); await p.wait(1500);
+  await p.tap("#o2"); await p.wait(2600); await p.tap("#con"); await p.wait(1500);
+  await p.tap("#o3"); await p.wait(450); await p.page.touchscreen.tap(20, 20); await p.wait(1800);
+  await fin(p, sim, ["click", "click", "click", "click", "click", "click", "click", "click"]);
+});
+test("R11 mrd: the only country replays without an error, when its list fades out slowly and the control carries a label", async ({ open, sim }) => {
+  let p = await open("mrdone.html");
+  await p.tap(".country-button"); await p.wait(2500);
+  await p.tap(".option .country-name"); await p.wait(1200);
+  await p.tap("#phone_1"); await p.wait(900);
+  const st = sim.steps[0];
+  await fin(p, sim, ["choice=South Africa", "phone"]);
+  for (const css of [st.css, ".country-selector"]) {
+    p = await open("mrdone.html?label", { exec: true });
+    const r = await p.exec("fill", { id: "", css, fieldType: "choice", wanted: "South Africa", tag: "div" });
+    need(r.ok, css + ": " + JSON.stringify(r));
+    await p.close();
+  }
+});
+
+test("R11 batery: a masked phone box filled to its last slot is a success", async ({ open }) => {
+  const p = await open("maskfull.html", { exec: true });
+  const r = await p.exec("fill", { id: "p", css: "#p", fieldType: "phone", wanted: "8398081701", tag: "input" });
+  need(r.ok, JSON.stringify(r));
+  need(await p.page.evaluate(() => document.getElementById("p").value === "+27 83-980-8170"), "box value");
+  const bad = await p.exec("fill", { id: "p", css: "#p", fieldType: "text", wanted: "8398081701", tag: "input" });
+  need(!bad.ok, "a plain text step must still report it: " + JSON.stringify(bad));
+  await p.close();
+});
+
 run(T, process.argv[2]);

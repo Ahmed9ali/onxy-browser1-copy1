@@ -285,6 +285,26 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     if (cur >= rows.length * 0.8) return "currency";
     return "";
   }
+  // The blocks of a message dialog (heading, message, button bar) are three siblings like the rows of a list, but they are not values:
+  // exactly one of them is nothing but buttons, at least one is prose, and no other block holds a button. Its buttons are ordinary clicks.
+  const BTN = "button,[role=button],a[href],input[type=button],input[type=submit]";
+  function dialogBlocks(rows) {
+    try {
+      if (rows.length < 2 || rows.length > 6) return false;
+      const squash = function (t) { return String(t || "").replace(/\s+/g, ""); };
+      let bars = 0, prose = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.matches(BTN)) return false;
+        const bs = Array.prototype.slice.call(r.querySelectorAll(BTN)).filter(function (b) { return visible(b) && squash(b.textContent).length > 1; });   // not the "×"
+        if (bs.length) {
+          if (squash(r.textContent) !== bs.map(function (b) { return squash(b.textContent); }).join("")) return false;
+          bars++;
+        } else if (r.matches("h1,h2,h3,h4,h5,h6,p") || r.querySelector("h1,h2,h3,h4,h5,h6,p") || rowText(r).length > 30) prose++;
+      }
+      return bars === 1 && prose >= 1;
+    } catch (_) { return false; }
+  }
   // Is root a popup of values? Every rejection says why in the log. ctx: { host, pickerType, log, page }
   function popupInfo(root, ctx) {
     ctx = ctx || {};
@@ -295,7 +315,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (host && (root === host || (root.contains(host) && visible(host)))) return why("contains the opener");
       if ((root.getAttribute("role") || "") === "menu" || root.closest("[role=menu],nav")) return why("a menu, not a list of values");
       const pickerPage = !!ctx.page && !!ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType));
-      if (root.querySelector(pickerPage ? "input[type=password],input[type=email],input[type=tel],textarea,select" : "input[type=password],input[type=email],input[type=tel],textarea,select,form")) return why("has form fields");
+      if (root.querySelector(pickerPage ? "input[type=password],input[type=email],input[type=tel],input[type=number],textarea,select" : "input[type=password],input[type=email],input[type=tel],input[type=number],textarea,select,form")) return why("has form fields");
       // a view that merely REPLACED the content (a "Next" button that moved on to the next screen of a form) is a page, not a list. Only a
       // control that is a picker (a typed country / code / state, a select-like widget) can open a list page that is not a floating layer.
       let real = floatingOf(root);
@@ -316,6 +336,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (rows.length === 2 && !(ctx.pickerType && PICKER_TYPES.test(String(ctx.pickerType))) && !(host && openerLooksLikeSelect(host))) return why("2 rows but the opener is not a drop-down");
       if (rows.length === 2 && rows.every(function (r) { return r.tagName === "BUTTON"; })) return why("2 buttons (a dialog)");
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return why("menu items");
+      if (dialogBlocks(rows)) return why("a message with its buttons (a dialog)");
       let tl = 0; rows.forEach(function (r) { tl += rowText(r).length; });
       if (tl / rows.length > 60) return why("rows are long text (" + Math.round(tl / rows.length) + ")");
       if (!pickerPage && rows.filter(isRealLink).length / rows.length >= 0.5) return why("rows are links to other pages");
@@ -428,7 +449,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       groups.forEach(function (set) { if (!best || set.size > best.size) best = set; });
       if (!best || best.size < 3) return null;
       const rows = Array.from(best).filter(function (q) { return !!rowText(q) && !SHEET_ACTION.test(rowText(q)); });
-      if (rows.length < 3) return null;
+      if (rows.length < 3 || dialogBlocks(rows)) return null;
       const info = { root: root, rows: rows, count: rows.length, scroll: true, search: null, type: listType(rows) };
       info.short = isShort(info, ctx && ctx.pickerType);
       if (ctx && ctx.log) ctx.log("POPUP via picker-sheet fallback (" + Array.from(acts).join("/") + "): rows=" + rows.length + " short=" + info.short);
@@ -549,6 +570,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (floating && host && (floating === host || floating.contains(host)) && hostLive) return null;
       if (floating && floating.closest("[role=menu],nav")) return null;
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return null;
+      if (dialogBlocks(rows)) return null;
       if (rows.every(function (r) { return dateRow(rowText(r)); })) return null;
       if (!pageList && rows.filter(isRealLink).length / rows.length >= 0.5) return null;
       // ticks, radios and boxes of a form are controls, not rows (a floating multi-select menu keeps its tick rows)
@@ -658,6 +680,8 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     this.o = o; this.host = o.host; this.state = "arming"; this.info = null; this.picks = []; this.sel = []; this.multi = false; this.last = ""; this.startedAt = Date.now();
     this.startHref = location.href; this.timers = []; this.obs = null; this.dead = false;
     const self = this;
+    this.anchor = null;
+    try { if (o.host.parentElement) this.anchor = { parent: o.host.parentElement, index: Array.prototype.indexOf.call(o.host.parentElement.children, o.host), sig: sigOf(o.host) }; } catch (_) {}
     const ctx = this.ctx = { host: o.host, pickerType: o.type, log: o.log, page: !!o.page };
     // v49: what was already on screen when the control was tapped. The first scan runs at once, BEFORE the page's click handler opened the list,
     // and adopted a box that was there all along (xqa.io: a 4-line tips box): every tap on the real list then counted as "the control again".
@@ -679,6 +703,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   };
   Session.prototype.probe = function () {
     if (this.dead || !document.body) return;   // a page that is still loading has nothing to look at yet
+    this._follow();
     if (this.state === "arming") {
       let inf = null;
       if (this.o.page) inf = popupInfo(document.body, this.ctx);
@@ -766,23 +791,40 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (path.some(function (n) { return n === host || rows.indexOf(n) >= 0; })) return false;   // the control again, or a row
       const showing = function (r) {
         if (!r.isConnected || !visible(r)) return false;
+        for (let q = r; q && q.nodeType === 1; q = q.parentElement) if (getComputedStyle(q).opacity === "0") return false;
         const b = r.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
         if (b.width < 2 || b.height < 2 || x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
         const hit = r.ownerDocument.elementFromPoint(x, y);
-        return !!hit && (hit === r || r.contains(hit) || hit.contains(r));
+        // the row itself (or its list box, when the row takes no pointer). NOT any ancestor: behind a list that went invisible lies the page
+        return !!hit && (hit === r || r.contains(hit) || hit === r.parentElement);
       };
       if (rows.some(showing)) return false;
-      // a list that redraws its rows (search, index letter) is still open: look at what the root holds now
-      const root = this.info.root;
-      if (root.isConnected && root !== document.body && visible(root)) {
-        const now = popupInfo(root, Object.assign({}, this.ctx, { quiet: true }));
-        if (now && now.rows.some(showing)) return false;
+      // a list that redraws its rows (search, index letter) is still open: rows that LOOK like the old ones are showing. Other things that
+      // the wrapper holds (the buttons of a login box) are not rows of this list, whatever was taken for the list's root
+      const first = rows[0], rowSig = sigOf(first), boxSig = sigOf(first.parentElement || first);
+      const again = first.ownerDocument.querySelectorAll(first.tagName.toLowerCase());
+      for (let i = 0; i < again.length && i < 3000; i++) {
+        const c = again[i];
+        if (sigOf(c) === rowSig && c.parentElement && sigOf(c.parentElement) === boxSig && rowText(c) && showing(c)) return false;
       }
+      // a search that matched nothing: its own search box is still up (a phone / number box is never that)
+      const q = this.info.search;
+      if (q && q.isConnected && !/^(tel|number)$/i.test(q.type || "") && showing(q)) return false;
       return true;
     } catch (_) { return false; }
   };
+  // the page redraws the control when it opens or after a pick (React): it is still the same control, in the same place
+  Session.prototype._follow = function () {
+    try {
+      const h = this.host, a = this.anchor;
+      if (!a || this.o.native || h.isConnected || !a.parent.isConnected) return;
+      const n = a.parent.children[a.index];
+      if (n && sigOf(n) === a.sig) { this.host = n; this.ctx.host = n; }
+    } catch (_) {}
+  };
   Session.prototype.owner = function (path) {
     if (this.dead) return null;
+    this._follow();
     // v48: a value was picked and the list is GONE (hidden, emptied, scrolled away, or the page redrew the control): the dropdown is over, so
     // the phone box and the button after it are ordinary steps, whatever wrapper (or whole page) had been taken for the list (zomato)
     if (this.listClosed(path)) { this.end("the list has closed"); return null; }

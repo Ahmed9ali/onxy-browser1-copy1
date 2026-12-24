@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v48";
+  const VERSION = "v49";
   const DEBUG = true;
 
   function log() {
@@ -1741,7 +1741,9 @@
 
       // an open dropdown session owns every tap inside its popup (row, search box, index letter, close) and the control itself.
       // A tap outside ends the session and is an ordinary tap: nothing outside an open list is ever swallowed.
-      const hadSession = !!SESSION;   // a tap that only closes a dropdown list is not a step
+      // a tap that only closes a dropdown list is not a step. A session that is still waiting to see a list is not one: the tap may be
+      // closing a dialog that the same button opened (its backdrop)
+      const hadSession = !!SESSION && SESSION.state === "open";
       if (SESSION) {
         const who = SESSION.owner(path);
         if (who === "popup") {

@@ -666,7 +666,7 @@ object AutomationEngine {
         if (!v1.isNullOrBlank()) return v1
         val v2 = fallback?.resolveForField(looksLike, step.name, step.tag, occurrence)
         if (!v2.isNullOrBlank()) return v2
-        // a 2nd / 3rd date with no dataset of its own ("dob2") uses the date of birth data
+        // last resort: the "dob" data has fewer values than the page has date boxes, so the first one is used again
         if (dateBase.startsWith("dob") && dateOrdinal > 1) {
             val first = primary?.resolveForField(dateBase, step.name, step.tag, 0)?.takeIf { it.isNotBlank() }
                 ?: fallback?.resolveForField(dateBase, step.name, step.tag, 0)

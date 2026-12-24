@@ -1443,6 +1443,28 @@
     try { box.dispatchEvent(new win.KeyboardEvent("keyup", { key: v.slice(-1), bubbles: true })); } catch (_) {}
     await sleep(600);
   }
+  // a masked number box holding fewer digits than the data has ("+27 XX-XXX-XXXX" takes 9, the dataset number has 10): the
+  // box is full of the number's first digits, so there is nothing more that could be typed into it
+  function filledToTheMask(el, wanted) {
+    var shown = String(el.value || ""), ph = String(el.getAttribute("placeholder") || "");
+    var code = /^\s*\+\s?\d{1,4}(?=[\s\-(])/;
+    var have = shown.replace(code, "").replace(/\D/g, ""), want = String(wanted || "").replace(/\D/g, "");
+    if (have.length < 6 || have.length >= want.length || want.indexOf(have) !== 0) return false;
+    var slots = ph.replace(code, "").replace(/[^0-9Xx#_•]/g, "").length;
+    var max = el.maxLength;
+    return slots === have.length || (max > 0 && shown.length >= max);
+  }
+  // the dial code written on the row of an option. The element found for a country is often only its NAME, with the code in the block
+  // beside it (mrd.com), so the row is widened while it still holds one code and is still one line of text.
+  function rowDialCode(DD, row) {
+    for (var el = row, d = 0; el && d < 4; el = el.parentElement, d++) {
+      var t = String(DD.rowText(el) || "");
+      if (t.length > 60) break;
+      var codes = t.match(/\+\s?\d{1,4}(?!\d)/g);
+      if (codes) return codes.length === 1 ? codes[0].replace(/\s/g, "") : "";
+    }
+    return "";
+  }
   async function ddPick(trigger, p, wanted, opened, startHref) {
     var DD = g.__ddgDD;
     if (!DD) return null;
@@ -1459,7 +1481,7 @@
     }
     if (!row) return null;
     var before = DD.valueOf(trigger);
-    var rowCode = (String(DD.rowText(row) || "").match(/\+\s?\d{1,4}(?!\d)/) || [""])[0].replace(/\s/g, "");
+    var rowCode = rowDialCode(DD, row);   // read before the click: the list may be gone afterwards
     var res = await clickOption(row, trigger, p);
     if (res && res.ok && res.ticked) return res;   // the row itself shows the tick; the control only changes after "Set" / closing
     if (res && res.ok) {
@@ -2994,7 +3016,8 @@
           await sleep(250);
         }
       }
-      var ok = el.value === value || sameEntered(el.value, value);
+      var ok = el.value === value || sameEntered(el.value, value) ||
+        (/^(phone|confirmphone|emailmobile)\d*$/.test(lower(p.fieldType || "")) && filledToTheMask(el, wanted));
       return J(ok ? { ok: true } : { ok: false, err: 'value did not stick (page shows "' + String(el.value).slice(0, 24) + '", wanted "' + String(value).slice(0, 24) + '", input type ' + (type || "text") + ")" });
     } catch (e) { return J({ ok: false, err: "fill error: " + (e && e.message || String(e)) }); }
   }
