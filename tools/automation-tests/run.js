@@ -572,7 +572,7 @@ test("ourbit: a collapsed section whose box sits in the same wrapper as its head
   const p = await open("collapsible2.html");
   await p.tap("#em"); await p.page.keyboard.type("a@b.co"); await p.wait(400);
   await p.tap("#hd"); await p.wait(900);
-  await p.page.keyboard.type("ABC123"); await p.wait(500);
+  await p.tap("#rc"); await p.page.keyboard.type("ABC123"); await p.wait(500);
   await fin(p, sim, ["email", "click", /./]);
 });
 
@@ -723,6 +723,47 @@ test("R8 a country picker that opens as its own page: pick there, come back, the
   const s = await p.exec("shown", par);
   need(s.found && s.match && /Netherlands, NL, \+31/.test(s.text), JSON.stringify(r) + " shown " + JSON.stringify(s));
   await p.close();
+});
+
+test("R9 autofocus: a box the page focuses by itself is not a step; it is one when it is tapped", async ({ open, sim }) => {
+  const p = await open("autofocus.html");
+  await p.tap("#login"); await p.wait(600);
+  await p.tap("#create"); await p.wait(600);
+  await p.tap("#next"); await p.wait(600);
+  await p.tap("#mail2"); await p.wait(600);
+  await fin(p, sim, ["click", "click", "click", "email"]);
+});
+
+test("R9 svg: every shape of a group is its own click", async ({ open, sim }) => {
+  const p = await open("svgshapes.html");
+  await p.tap("#rect-1"); await p.wait(1000);
+  await p.tap("#circle-1"); await p.wait(1000);
+  await p.tap("#star-1"); await p.wait(1000);
+  await fin(p, sim, ["click", "click", "click"]);
+});
+
+test("R9 mrd: a code picker with one country is a choice as soon as it opens", async ({ open, sim }) => {
+  const p = await open("onerowcode.html");
+  await p.tap("#cc"); await p.wait(1500);
+  await fin(p, sim, ["choice=South Africa +27"]);
+});
+
+for (const [q, loc, pill] of [["", "zh-CN", true], ["?nopill", "zh-CN", false], ["?names=zh-TW&nopill", "zh-TW", false], ["?names=ru&nopill", "ru", false]]) {
+  test("R9 sf-express: the country is searched in the script the site is written in (" + loc + (pill ? ", chip on screen" : "") + ")", async ({ open }) => {
+    const p = await open("sfcountry.html" + q, { exec: true });
+    const r = await p.exec("fill", { id: "t", css: "#t", fieldType: "country", wanted: "Malaysia", tag: "div" });
+    need(r.ok, JSON.stringify(r));
+    await p.wait(400);
+    const [v, typed] = await p.page.evaluate(() => [document.getElementById("t").textContent, window.typed || []]);
+    need(v === new Intl.DisplayNames([loc], { type: "region" }).of("MY"), "control shows: " + v + " typed " + typed);
+    await p.close();
+  });
+}
+
+test("R9 types: father / mother name, referral code, ID number, nationality, date and time", async ({ open, sim }) => {
+  const p = await open("newtypes.html");
+  for (const id of ["#a", "#b", "#c", "#d", "#e", "#f", "#g"]) { await p.tap(id); await p.wait(700); await p.page.keyboard.press("Escape").catch(() => {}); }
+  await fin(p, sim, ["fatherName", "motherName", "referralCode", "idNumber", "nationality", "anyDate", "fullName"]);
 });
 
 run(T, process.argv[2]);

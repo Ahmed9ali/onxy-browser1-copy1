@@ -98,6 +98,20 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
   const INTERACTIVE = "button,a[href],select,summary,[role=button],[role=combobox],[role=listbox],[aria-haspopup],[tabindex]";
   // The smallest wrapper that holds the control's visible value and its open/close affordance. The flag, the "+355" text and the
   // chevron of a dial-code picker all resolve to the same host; so does the tiny input inside a react-select.
+  // something inside `wrap`, apart from `host`, that the page gave its own click handler
+  function clickableElsewhere(wrap, host) {
+    try {
+      const reg = window.__ddgClicky, all = wrap.querySelectorAll("*");
+      for (let i = 0; i < all.length && i < 80; i++) {
+        const n = all[i];
+        if (n === host || n.contains(host) || host.contains(n)) continue;
+        if (typeof n.onclick === "function" || (reg && reg.has(n))) return true;
+        const keys = Object.keys(n);
+        for (let k = 0; k < keys.length; k++) if (/^__react(Props|EventHandlers)\$/.test(keys[k]) && n[keys[k]] && typeof n[keys[k]].onClick === "function") return true;
+      }
+    } catch (_) {}
+    return false;
+  }
   function controlOf(node) {
     try {
       if (!node || node.nodeType !== 1) return node;
@@ -115,6 +129,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
         const tx = textOf(q);
         if (tx.length > 40) break;
         if (q.querySelectorAll(INTERACTIVE).length > 1) break;
+        if (clickableElsewhere(q, host)) break;   // v47: the wrapper holds another thing with its own click (three shapes, two chips): not one control
         const r = q.getBoundingClientRect();
         if (r.width > 360 || r.height > 120) break;
         host = q;
@@ -131,6 +146,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
     try {
       if (!el || el.nodeType !== 1) return false;
       if (el.tagName === "SELECT") return true;
+      if (el.ownerSVGElement) return false;   // v47: a shape drawn inside an <svg> is a button of its own, never a dropdown
       if (/^(checkbox|radio|submit|reset|image|file|range|color)$/i.test(el.type || "")) return false;
       const role = (el.getAttribute("role") || "").toLowerCase();
       const hp = (el.getAttribute("aria-haspopup") || "").toLowerCase();

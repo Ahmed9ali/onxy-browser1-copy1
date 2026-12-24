@@ -489,7 +489,7 @@
     addLoc("en");
     try { addLoc(document.documentElement.lang); } catch (_) {}
     try { (navigator.languages || []).forEach(addLoc); } catch (_) {}
-    ["es", "fr", "de", "it", "pt", "ru", "tr", "ar", "zh", "ja", "ko", "hi", "id", "nl", "pl", "vi", "th", "uk", "fa", "he", "sv", "cs", "el", "ro", "hu", "ms", "bn", "ur"].forEach(addLoc);
+    ["es", "fr", "de", "it", "pt", "ru", "tr", "ar", "zh", "zh-TW", "zh-HK", "ja", "ko", "hi", "id", "nl", "pl", "vi", "th", "uk", "fa", "he", "sv", "cs", "el", "ro", "hu", "ms", "bn", "ur"].forEach(addLoc);
     var A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     locs.forEach(function (loc) {
       var dn = null;
@@ -1351,35 +1351,79 @@
 
   // automation_dropdown.js: wait for the popup the control opened, then click the row whose normalized text is the wanted value.
   // A long list with a search box: type the value first, the list filters. Returns null when the model finds no popup / row.
-  // The country written in the language of the page ("Australia" -> "澳大利亚" on a Chinese list), so a search box
-  // that only knows local names still finds it. Languages come from the page itself: lang attribute, the browser's
-  // languages and the script of the visible text. Empty when the field is not a country or nothing differs.
+  // The country written in the language of the page ("Australia" -> "澳大利亚" on a Chinese list), so a search box that only knows local
+  // names still finds it. WHICH language and which script (马来西亚 or 馬來西亞) is read off the page: the language whose country names
+  // actually appear in its text wins. lang attributes and the browser's languages only break ties, as pages often get them wrong.
+  var NAME_LANGS = ["zh-CN", "zh-TW", "zh-HK", "ja", "ko", "ru", "uk", "bg", "sr", "ar", "fa", "ur", "he", "th", "el", "hi", "bn", "ta", "es", "fr", "de", "it",
+    "pt-BR", "pt-PT", "nl", "pl", "tr", "id", "ms", "vi", "sv", "da", "nb", "fi", "cs", "sk", "hu", "ro", "hr", "lt", "lv", "et"];
+  var PROBE_REGIONS = ["CN", "US", "JP", "KR", "IN", "GB", "DE", "FR", "CA", "AU", "SG", "MY", "TH", "VN", "ID", "PH", "RU", "BR", "MX", "ES", "IT", "NL",
+    "BE", "CH", "SE", "NO", "DK", "FI", "PL", "TR", "SA", "AE", "EG", "ZA", "NG", "KE", "AR", "CL", "CO", "PE", "NZ", "IE", "PT", "AT", "GR", "IL",
+    "PK", "BD", "LK", "NP", "MM", "KH", "LA", "BN", "BO", "TG"];
+  function regionName(lang, code) {
+    try { var nm = new Intl.DisplayNames([lang], { type: "region", fallback: "none" }).of(code); return nm && nm !== code ? nm : ""; } catch (_) { return ""; }
+  }
+  function pageLanguages(doc) {
+    var text = "";
+    try { text = ((doc.body && doc.body.innerText) || "").slice(0, 20000).toLowerCase(); } catch (_) {}
+    var hint = [];
+    try { hint.push((doc.documentElement.lang || "").trim()); } catch (_) {}
+    try { (navigator.languages || []).forEach(function (l) { hint.push(l); }); } catch (_) {}
+    hint = hint.filter(Boolean);
+    var cjk = /[\u3400-\u9fff]/.test(text);
+    var scored = NAME_LANGS.map(function (l, i) {
+      var hits = 0;
+      PROBE_REGIONS.forEach(function (c) {
+        var nm = regionName(l, c).toLowerCase();
+        if (nm && nm !== regionName("en", c).toLowerCase() && text.indexOf(nm) >= 0) hits += nm.length;
+      });
+      // simplified or traditional: the characters of ordinary page words tell them apart when no country name is drawn yet
+      if (cjk && /^zh/.test(l)) {
+        var simp = (text.match(/[国请输区码号机证邮录册单]/g) || []).length, trad = (text.match(/[國請輸區碼號機證郵錄冊單]/g) || []).length;
+        if (simp !== trad && (l === "zh-CN") === (simp > trad)) hits += 1;
+      }
+      var h = hint.findIndex(function (x) { return x.toLowerCase() === l.toLowerCase() || x.split("-")[0] === l.split("-")[0] && !/^zh/.test(l); });
+      return { l: l, hits: hits, hint: h < 0 ? 99 : h, i: i };
+    });
+    scored.sort(function (a, b) { return b.hits - a.hits || a.hint - b.hint || a.i - b.i; });
+    var best = scored[0].hits;
+    var out = best > 0 ? scored.filter(function (x) { return x.hits >= best * 0.6; }).slice(0, 2).map(function (x) { return x.l; }) : [];
+    if (!out.length) hint.forEach(function (l) { if (out.indexOf(l) < 0) out.push(l); });
+    return out;
+  }
   function localCountryNames(p, doc) {
     if (!p || (p.fieldType !== "country" && p.fieldType !== "countrycode")) return [];
     var code = countryOf(String(p.wanted == null ? "" : p.wanted).replace(/^\+?\d+$/, ""));
     if (!code) return [];
-    doc = doc || document;
-    var langs = [], add = function (l) { if (l && langs.indexOf(l) < 0) langs.push(l); };
-    try { add((doc.documentElement.lang || "").trim()); } catch (_) {}
-    try { var t = ((doc.body && doc.body.innerText) || "").slice(0, 4000);
-      if (/[\u3040-\u30ff]/.test(t)) add("ja");
-      if (/[\uac00-\ud7af]/.test(t)) add("ko");
-      if (/[\u4e00-\u9fff]/.test(t)) { add("zh-CN"); add("zh-TW"); }
-      if (/[\u0400-\u04ff]/.test(t)) add("ru");
-      if (/[\u0600-\u06ff]/.test(t)) add("ar");
-      if (/[\u0e00-\u0e7f]/.test(t)) add("th");
-      if (/[\u0590-\u05ff]/.test(t)) add("he");
-      if (/[\u0370-\u03ff]/.test(t)) add("el");
-    } catch (_) {}
-    try { (navigator.languages || []).forEach(add); } catch (_) {}
     var out = [], base = String(p.wanted || "").toLowerCase();
-    langs.forEach(function (l) {
-      try {
-        var nm = new Intl.DisplayNames([l], { type: "region" }).of(code);
-        if (nm && nm !== code && nm.toLowerCase() !== base && out.indexOf(nm) < 0) out.push(nm);
-      } catch (_) {}
+    pageLanguages(doc || document).forEach(function (l) {
+      var nm = regionName(l, code);
+      if (nm && nm.toLowerCase() !== base && out.indexOf(nm) < 0) out.push(nm);
     });
     return out;
+  }
+  // a row reading exactly `name` in the panel around a search box. The results are often drawn in a NEW list beside the one that was
+  // there when the sheet opened (sf-express: "popular" pills and the full list give way to a result list).
+  function panelRow(DD, box, name) {
+    var want = DD.norm(name);
+    for (var q = box.parentElement, d = 0; want && q && d < 5 && q !== q.ownerDocument.body; d++, q = q.parentElement) {
+      var els = q.querySelectorAll("li,div,p,span,a,button,td,[role=option]"), hit = null;
+      for (var i = 0; i < els.length && i < 1500; i++) {
+        var t = DD.norm(DD.rowText(els[i]) || "");
+        if (t && t.replace(/\s*\(?\+\s?\d{1,4}\)?$/, "") === want && DD.visible(els[i])) hit = els[i];
+      }
+      if (hit) return hit;
+    }
+    return null;
+  }
+  // type `name` in the list's search box and wait for its row (a list searched on the server answers late)
+  async function searchFor(DD, info, trigger, name) {
+    await typeSearch(info.search, name);
+    for (var n = 0; n < 8; n++) {
+      var row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, name) || panelRow(DD, info.search, name);
+      if (row) return row;
+      await sleep(250);
+    }
+    return null;
   }
   async function typeSearch(box, v) {
     var win = box.ownerDocument.defaultView;
@@ -1397,15 +1441,12 @@
     if (!info) return null;
     var row = DD.findRow(info, wanted);
     if (!row && info.search) {
-      await typeSearch(info.search, wanted);
-      row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, wanted);
-      if (!row) {
-        var locs = localCountryNames(p, trigger.ownerDocument);
-        for (var li = 0; li < locs.length && !row; li++) {
-          await typeSearch(info.search, locs[li]);
-          row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, locs[li]);
-        }
-      }
+      var locs = localCountryNames(p, trigger.ownerDocument);
+      // already drawn in the page's own language (a "popular countries" chip): no need to search for it
+      for (var lj = 0; lj < locs.length && !row; lj++) row = panelRow(DD, info.search, locs[lj]);
+      // on a page whose language is not the data's, its own name is searched first
+      var terms = locs.concat([wanted]);
+      for (var li = 0; li < terms.length && !row; li++) row = await searchFor(DD, info, trigger, terms[li]);
     }
     if (!row) return null;
     var before = DD.valueOf(trigger);

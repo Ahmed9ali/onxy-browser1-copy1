@@ -103,6 +103,8 @@ data class RecordedStep(
 object FieldTypeMapper {
     data class Option(val canonical: String, val label: String)
 
+    const val CLICK_ONLY = "click"
+
     val assignOptions: List<Option> = listOf(
         Option("email", "Email"), Option("emailmobile", "Email/Mobile"), Option("confirmemail", "Confirm Email"),
         Option("password", "Password"), Option("confirmpassword", "Confirm Password"),
@@ -110,9 +112,14 @@ object FieldTypeMapper {
         Option("firstname", "First Name"), Option("middlename", "Middle Name"),
         Option("lastname", "Last Name"), Option("fullname", "Full Name"),
         Option("username", "Username"), Option("nickname", "Nickname"),
+        Option("fathername", "Father Name"), Option("mothername", "Mother Name"),
+        Option("referralcode", "Referral Code"), Option("promocode", "Promo / Coupon Code"),
+        Option("idnumber", "ID Number"), Option("passportnumber", "Passport Number"),
+        Option("nationality", "Nationality"),
         Option("message", "Message"), Option("subject", "Subject"),
         Option("dob", "Date of Birth"), Option("dobyear", "Birth Year"),
         Option("dobmonth", "Birth Month"), Option("dobday", "Birth Day"),
+        Option("anydate", "Date (not birth)"),
         Option("currency", "Currency"), Option("gender", "Gender"),
         Option("address", "Address"), Option("city", "City"),
         Option("state", "State"), Option("zip", "Zip / Postal Code"),
@@ -121,6 +128,8 @@ object FieldTypeMapper {
         Option("otp", "OTP / Verification Code"), Option("termscheckbox", "Terms / Agree Checkbox"),
         Option("checkbox", "Checkbox (tick)"),
         Option("text", "Text"),
+        // not a data type: the step becomes a plain tap
+        Option(CLICK_ONLY, "Button (click only)"),
     )
 
     private val looksLikeToCanonical: Map<String, String> = mapOf(
@@ -134,6 +143,8 @@ object FieldTypeMapper {
         "zip" to "zip", "city" to "city", "state" to "state", "country" to "country",
         "countrycode" to "countrycode", "address" to "address", "company" to "company",
         "jobtitle" to "jobtitle", "website" to "website", "choice" to "choice", "phone" to "phone", "confirmphone" to "confirmphone",
+        "fathername" to "fathername", "mothername" to "mothername", "referralcode" to "referralcode", "promocode" to "promocode",
+        "idnumber" to "idnumber", "passportnumber" to "passportnumber", "nationality" to "nationality", "anydate" to "anydate",
         "otp" to "otp", "termscheckbox" to "termscheckbox", "checkbox" to "checkbox", "text" to "text",
     )
 

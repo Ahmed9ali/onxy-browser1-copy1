@@ -54,8 +54,7 @@ fun ScriptDetailScreen(
     // a script that has no data groups yet gets the groups its fields need already ticked (one per pool)
     var selectedGroups by remember(scriptId) {
         mutableStateOf(
-            if (originalScript.groupNames.isNotEmpty()) originalScript.groupNames.toSet()
-            else DataGroupSuggester.suggest(originalScript.steps, VaultRepository.getRecurringGroups()),
+            DataGroupSuggester.complete(originalScript.steps, VaultRepository.getRecurringGroups(), originalScript.groupNames, originalScript.knownGroups).toSet(),
         )
     }
     var showOtherGroups by remember(scriptId) { mutableStateOf(false) }
@@ -229,9 +228,10 @@ fun ScriptDetailScreen(
                     Text("No Recurring groups available.", color = Color.Red, fontSize = 13.sp)
                 } else {
                     val relevantNames = remember(steps, recurringGroups) { DataGroupSuggester.relevant(steps, recurringGroups) }
-                    // the groups the script needs (and any that is ticked) stay in view; the rest sit in a collapsible section
-                    val inView = if (DataGroupSuggester.neededPools(steps).isEmpty()) recurringGroups
-                        else recurringGroups.filter { selectedGroups.contains(it.name) || it.name in relevantNames }
+                    // the groups the script needs (and any that is ticked) stay in view; the rest sit in a collapsible section. A script of
+                    // only clicks and choices needs none, so all of them are tucked away.
+                    val needsNone = DataGroupSuggester.neededPools(steps).isEmpty()
+                    val inView = recurringGroups.filter { selectedGroups.contains(it.name) || it.name in relevantNames }
                     val tucked = recurringGroups.filter { it !in inView }
                     val groupRow: @Composable (VaultGroup) -> Unit = { group ->
                         Row(
@@ -261,6 +261,7 @@ fun ScriptDetailScreen(
                             Text(group.name, fontFamily = VarelaRound, fontSize = 14.sp)
                         }
                     }
+                    if (needsNone && inView.isEmpty()) Text("This script needs no data.", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
                     inView.forEach { groupRow(it) }
                     if (tucked.isNotEmpty()) {
                         Row(
@@ -531,6 +532,7 @@ fun ScriptDetailScreen(
                     val updated = originalScript.copy(
                         name = scriptName,
                         groupNames = selectedGroups.toList(),
+                        knownGroups = VaultRepository.getRecurringGroups().map { it.name },
                         defaultGroupName = selectedDefaultGroup,
                         humanize = humanize,
                         steps = steps,
@@ -744,7 +746,7 @@ fun ScriptDetailScreen(
                             .padding(horizontal = 12.dp),
                         contentPadding = PaddingValues(bottom = 20.dp),
                     ) {
-                        items(items = FieldTypeMapper.assignOptions) { opt ->
+                        items(items = FieldTypeMapper.assignOptions.filter { it.canonical != FieldTypeMapper.CLICK_ONLY }) { opt ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

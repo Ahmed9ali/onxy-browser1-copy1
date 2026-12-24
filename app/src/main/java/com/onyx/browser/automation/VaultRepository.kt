@@ -74,7 +74,8 @@ data class ActiveAutomationProfile(
 
         // 3. Fuzzy matching is unsafe for semantically distinct selectors such as
         // country vs country-code and DOB vs birth-year. Keep those exact-only.
-        val exactOnlyTypes = setOf("country", "countrycode", "dob", "dobyear", "dobmonth", "dobday")
+        val exactOnlyTypes = setOf("country", "countrycode", "dob", "dobyear", "dobmonth", "dobday",
+            "fathername", "mothername", "nationality", "idnumber", "passportnumber", "referralcode", "promocode")
         if (normalizedType !in exactOnlyTypes && ordinal <= 1) {
             val fuzzyMatch = fields.entries.firstOrNull {
                 it.value.isNotBlank() && it.key.isNotBlank() &&
@@ -110,6 +111,8 @@ data class ActiveAutomationProfile(
             // Never substitute generic text for structured selectors. A country
             // name, dial code, and birth-year value must come from their own pool.
             "country", "countrycode", "dob", "dobyear", "dobmonth", "dobday" -> null
+            // another person's name, a code or a document number: never "some text"
+            "fathername", "mothername", "nationality", "idnumber", "passportnumber", "referralcode", "promocode" -> null
             "text" -> {
                 if (tag == "textarea") {
                     fields["message"] ?: fields["text"] ?: fields["subject"]
@@ -539,6 +542,14 @@ object VaultRepository {
         "middlename" to listOf("middlename", "mname"),
         "fullname" to listOf("fullname", "name", "yourname", "completename"),
         "nickname" to listOf("nickname", "alias", "displayname"),
+        "fathername" to listOf("fathername", "fathersname", "father", "nameoffather"),
+        "mothername" to listOf("mothername", "mothersname", "mother", "nameofmother", "mothermaidenname"),
+        "referralcode" to listOf("referralcode", "referral", "refcode", "referrercode", "invitecode", "invitationcode"),
+        "promocode" to listOf("promocode", "coupon", "couponcode", "discountcode"),
+        "idnumber" to listOf("idnumber", "id", "idno", "nationalid", "nationalidnumber", "identitynumber", "idcard"),
+        "passportnumber" to listOf("passportnumber", "passport", "passportno"),
+        "nationality" to listOf("nationality", "citizenship"),
+        "anydate" to listOf("anydate"),
         "username" to listOf("username", "userid", "user", "login", "handle"),
         "message" to listOf("message", "yourmessage", "comments", "comment", "body", "description", "bio", "inquiry"),
         "subject" to listOf("subject", "title", "topic", "reason"),

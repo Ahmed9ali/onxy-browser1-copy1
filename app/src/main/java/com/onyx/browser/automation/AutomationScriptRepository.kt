@@ -19,6 +19,8 @@ data class AutomationScript(
     val createdAt: Long,
     val updatedAt: Long,
     val steps: List<RecordedStep>,
+    /** The recurring groups that existed when [groupNames] was last chosen: a group made later can still be ticked for the script. */
+    val knownGroups: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -26,6 +28,7 @@ data class AutomationScript(
         put("host", host)
         put("name", name)
         put("groupNames", JSONArray(groupNames))
+        put("knownGroups", JSONArray(knownGroups))
         put("defaultGroupName", defaultGroupName)
         put("humanize", humanize)
         put("createdAt", createdAt)
@@ -59,6 +62,7 @@ data class AutomationScript(
                 createdAt = json.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),
                 steps = steps,
+                knownGroups = json.optJSONArray("knownGroups")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             )
         }
     }

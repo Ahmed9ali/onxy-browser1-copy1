@@ -12,7 +12,7 @@ object DataGroupSuggester {
         for (st in steps) {
             if (st.kind != StepKind.Field || st.customValue.isNotBlank()) continue
             val (base, ord) = VaultRepository.splitOrdinal(st.fieldType)
-            if (base.endsWith("checkbox") || base == "choice" || base == "otp" || base.isBlank()) continue
+            if (base.endsWith("checkbox") || base == "choice" || base == "otp" || base == "anydate" || base.isBlank()) continue
             val b = if (base == "dobyear" || base == "dobmonth" || base == "dobday") "dob" else base
             out.add(if (ord > 1) b + ord else b)
         }
@@ -34,6 +34,27 @@ object DataGroupSuggester {
     fun relevant(steps: List<RecordedStep>, groups: List<VaultGroup>): Set<String> {
         val pools = neededPools(steps)
         return groups.filter { g -> pools.any { matches(g, it) } }.map { it.name }.toSet()
+    }
+
+    /**
+     * The groups a script should have now: a script with none gets [suggest]; a script that already has some also gets a group for
+     * each pool that nothing ticked serves, if that group was made AFTER the groups were chosen (it is not in [known]). A group the person
+     * saw and left unticked stays unticked.
+     */
+    fun complete(steps: List<RecordedStep>, groups: List<VaultGroup>, selected: Collection<String>, known: Collection<String>): List<String> {
+        if (selected.isEmpty()) return suggest(steps, groups).toList()
+        val out = LinkedHashSet(selected)
+        for (key in neededPools(steps)) {
+            val fit = groups.filter { matches(it, key) }
+            val exact = fit.filter { VaultRepository.slotKey(it.name) == key }
+            val ticked = fit.filter { it.name in out }
+            if (ticked.any { VaultRepository.slotKey(it.name) == key }) continue
+            // a group that only HOLDS such entries already serves the pool, unless one named exactly for it has been made since
+            val fresh = (if (ticked.isNotEmpty()) exact else exact.ifEmpty { fit }).filter { it.name !in known && it.name !in out }
+            val add = fresh.lastOrNull { it.unusedCount > 0 } ?: fresh.lastOrNull() ?: continue
+            out.add(add.name)
+        }
+        return out.toList()
     }
 
     /**

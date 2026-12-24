@@ -26,6 +26,13 @@ object DataGenerator {
         GenType("firstname", "First name"),
         GenType("lastname", "Last name"),
         GenType("username", "Username"),
+        GenType("fathername", "Father name"),
+        GenType("mothername", "Mother name"),
+        GenType("referralcode", "Referral code"),
+        GenType("promocode", "Promo code"),
+        GenType("idnumber", "ID number"),
+        GenType("passportnumber", "Passport number"),
+        GenType("nationality", "Nationality"),
         GenType("countrycode", "Country code"),
         GenType("country", "Country"),
         GenType("dob", "Date of birth"),
@@ -54,6 +61,8 @@ object DataGenerator {
         "dobyear" -> listOf(ParamSpec("Youngest age", "18"), ParamSpec("Oldest age", "40"))
         "zip" -> listOf(ParamSpec("Digits", "6"))
         "otp" -> listOf(ParamSpec("Digits", "6"))
+        "referralcode", "promocode" -> listOf(ParamSpec("Length", "8"))
+        "idnumber" -> listOf(ParamSpec("Digits", "12"))
         "website" -> listOf(ParamSpec("Ending", ".com"))
         else -> emptyList()
     }
@@ -132,6 +141,11 @@ object DataGenerator {
         "firstname" -> cap(pick(FIRST))
         "lastname" -> cap(pick(LAST))
         "username" -> username(a.toIntOrNull() ?: 3)
+        "fathername", "mothername" -> cap(pick(FIRST)) + " " + cap(pick(LAST))
+        "referralcode", "promocode" -> (1..(a.toIntOrNull() ?: 8).coerceIn(4, 20)).map { PW_UPPER_DIGITS[rnd.nextInt(PW_UPPER_DIGITS.length)] }.joinToString("")
+        "idnumber" -> digits((a.toIntOrNull() ?: 12).coerceIn(4, 20))
+        "passportnumber" -> PW_UPPER[rnd.nextInt(PW_UPPER.length)] + digits(7)
+        "nationality" -> pick(NATIONALITIES)
         "countrycode" -> countryCode(a, b)
         "country" -> pick(COUNTRIES).first
         "dob" -> dob(a.toIntOrNull() ?: 18, b.toIntOrNull() ?: 40)
@@ -165,6 +179,10 @@ object DataGenerator {
         val total = len.coerceIn(5, 15)
         return if (p.length >= total) p.take(total) else p + digits(total - p.length, firstNonZero = p.isEmpty())
     }
+
+    private const val PW_UPPER_DIGITS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val NATIONALITIES = listOf("American", "Australian", "Bangladeshi", "British", "Canadian", "Chinese", "French", "German", "Indian",
+        "Indonesian", "Japanese", "Kenyan", "Malaysian", "Nigerian", "Pakistani", "Singaporean", "South African", "Sri Lankan")
 
     private const val PW_LOWER = "abcdefghijkmnopqrstuvwxyz"
     private const val PW_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"

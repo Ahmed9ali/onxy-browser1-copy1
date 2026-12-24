@@ -445,6 +445,8 @@ private fun HudRunSetupPanel() {
             Spacer(Modifier.height(4.dp))
             if (selectedGroups.isEmpty() && !needsData) {
                 Text("This script needs no data: it only repeats the choices it remembers.", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
+            } else if (selectedGroups.isEmpty() && AutomationEngine.hudChoosingData) {
+                Text("Picking data…", color = AutomationTheme.colors.text.secondary, fontSize = 13.sp)
             } else if (selectedGroups.isEmpty()) {
                 Text("Data not selected. Edit script to assign data.", color = Color.Red, fontSize = 13.sp)
             } else {

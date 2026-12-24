@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v46";
+  const VERSION = "v47";
   const DEBUG = true;
 
   function log() {
@@ -212,6 +212,17 @@
     } catch (_) { return false; }
   }
   let FRAMEPICK = null;   // top document: the last country / code picker captured from a child frame {fh, t}
+  // v47: a dial-code picker that offers ONE country (mrd.com: only "South Africa +27") has nothing to choose: it is a choice the moment its
+  // list opens, holding that one value. Waiting for a tap on the row left the step as "Country Code" for My Data until a tap got through.
+  function loneDialPick(info, meta) {
+    try {
+      if (meta.chosen || !info || !info.rows || info.rows.length !== 1 || (info.count || 1) > 1) return;
+      const t = String(DD.rowText(info.rows[0]) || "").replace(/\s+/g, " ").trim();
+      if (t.length > 70 || !/\+\s?\d{1,4}\b/.test(t)) return;
+      meta.chosen = t;
+      sendUpdate(meta, "choice", { makeChoice: true, chosen: t });
+    } catch (_) {}
+  }
   function startSession(el, meta, opts) {
     if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) markPickerTap();
     if (SESSION) SESSION.end("another control tapped");
@@ -222,7 +233,7 @@
     log("session start: host=<" + String(host.tagName || "").toLowerCase() + " class=" + String(host.className && host.className.baseVal != null ? host.className.baseVal : host.className || "").slice(0, 40) + "> type=" + (meta.type || "-") + " native=" + (host.tagName === "SELECT"));
     const sess = new DD.Session({
       host: host, type: meta.type, native: host.tagName === "SELECT", log: log, page: !!opts.page, openerUrl: opts.openerUrl, info: opts.info,
-      onOpen: function (info) { DDHOSTS.set(host, meta); clearToast(); typeFromContent(info, meta); },
+      onOpen: function (info) { DDHOSTS.set(host, meta); clearToast(); typeFromContent(info, meta); loneDialPick(info, meta); },
       onResolve: function (r) { const cv = String(r.value || "").replace(/(^|\u2016)\s*trial\s+/gi, "$1"); meta.chosen = cv; sendUpdate(meta, "choice", { makeChoice: true, chosen: cv }); },
       onEnd: function (reason, opened) {
         if (SESSION === sess) SESSION = null;
@@ -752,6 +763,9 @@
     const role = (el.getAttribute("role") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
     const c = (own + " " + context + " " + freshContext).replace(/\s+/g, " ").trim();
+    // v47: a box that takes a date AND a time (or a month / week) is a date to make up, unless it is about a birth
+    if (tag === "input" && /^(datetime-local|month|week)$/.test(String(el.getAttribute("type") || "").toLowerCase()))
+      return /\b(birth|dob|birthday)\b/i.test(c) ? "dob" : "anyDate";
 
     const ownText = (el.innerText || el.textContent || el.value || "").replace(/\s+/g, " ").trim();
     if (el.id === "selectedCountry" || /hwid-selectedCountryName/i.test(own) || /selectedcountry/i.test(own)) return "country";
@@ -772,6 +786,17 @@
       let labN = ""; try { labN = getLabel(el) || ""; } catch (_) {}
       const readN = (labN + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("aria-label") || "")).toLowerCase();
       if ((tag === "input" || tag === "textarea") && /\b(nick\s*name|alias|display\s*name|screen\s*name)\b/.test(readN) && !/\b(e-?mail|password)\b/.test(readN)) return "nickname";
+      // v47: another person's name, a code, a document number: fields of their own, not "Full Name 2" / "Text 2" / unassigned
+      if ((tag === "input" || tag === "textarea" || tag === "select" || el.getAttribute("role") === "combobox") && type !== "password" && type !== "checkbox" && type !== "radio") {
+        const said = (readN + " " + splitWords((el.getAttribute("name") || "") + " " + (el.id || ""))).toLowerCase();
+        if (/\bfather(?:['\u2019]?s)?\s*(?:full\s*)?name\b|\bname of (?:the )?father\b/.test(said)) return "fatherName";
+        if (/\bmother(?:['\u2019]?s)?\s*(?:maiden\s*|full\s*)?name\b|\bname of (?:the )?mother\b/.test(said)) return "motherName";
+        if (/\b(?:referr?al|referrer|invite|invitation)\s*(?:code|id)\b/.test(said)) return "referralCode";
+        if (/\b(?:promo|coupon|discount)\s*code\b/.test(said)) return "promoCode";
+        if (/\bpassport\s*(?:number|no\b|#)/.test(said)) return "passportNumber";
+        if (/\b(?:national\s*id|identity\s*(?:card\s*)?(?:number|no\b)|id\s*(?:card\s*)?(?:number|no\b)|aadhaar)/.test(said)) return "idNumber";
+        if (/\bnationality\b|\bcitizenship\b/.test(said)) return "nationality";
+      }
       // a date typed into a box: "dd/mm/yyyy", "Start date", "End date", "Check-in"
       const ph0 = String(el.getAttribute("placeholder") || "").trim();
       if ((tag === "input") && (/^(dd|mm|yyyy|yy|d|m)\s*[\/\-.]\s*(dd|mm|yyyy|yy|d|m)(\s*[\/\-.]\s*(dd|mm|yyyy|yy))?$/i.test(ph0) ||
@@ -1588,13 +1613,14 @@
       sendToBridge(pl, tp.el);
     } catch (_) {}
   }
-  // inputs on screen when the last tap landed: a box that was NOT among them and takes focus within 3 s was opened by that tap
+  // the boxes on screen when the last tap landed, and whether that tap was on a button or a link
   let tapSnap = null;
-  function snapInputs() {
+  function snapInputs(target) {
     try {
       const vis = new WeakSet(), all = document.querySelectorAll("input,textarea");
       for (let i = 0; i < all.length && i < 400; i++) { if (inputOnScreen(all[i])) vis.add(all[i]); }
-      tapSnap = { t: Date.now(), vis: vis };
+      const el = target && target.nodeType === 1 ? target : target && target.parentElement;
+      tapSnap = { t: Date.now(), vis: vis, button: !!(el && el.closest && el.closest("button,a,[role=button],input[type=submit],input[type=button]")) };
     } catch (_) {}
   }
   function inputOnScreen(inp) {
@@ -1643,7 +1669,7 @@
         if (path[i].hasAttribute && path[i].hasAttribute("data-automation-hud")) { S.ignored++; log("IGNORED (" + src + "): HUD tap"); return; }
       }
 
-      if (src !== "focusin") snapInputs();
+      if (src !== "focusin") snapInputs(path[0]);
       // v30: a focus that the page moved by itself (tapping the "+91" picker focuses the phone box) is not a tap on that box
       if (src === "focusin") {
         const ft = e.target;
@@ -1652,10 +1678,10 @@
           const r = ft.getBoundingClientRect();
           inside = lastTap.x >= r.left - 8 && lastTap.x <= r.right + 8 && lastTap.y >= r.top - 8 && lastTap.y <= r.bottom + 8;
         }
-        // v42: the section a tap just opened focuses its own box: that box is the next step (the opener click is recorded before it)
-        // v44: ...but NOT the search box of a country / code / state list that the picker tap just opened (mrd.com): that box is part of the list
-        const pickerJustTapped = pickerTappedRecently() || !!(SESSION && SESSION.state && SESSION.state !== "arming") || isSearchBox(ft);
-        if (!inside && !pickerJustTapped && tapSnap && ft && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft) && isTextField(ft) && inputOnScreen(ft)) inside = true;
+        // v47: ONLY a tap on the box itself records it. A box the page focuses on its own (the email box of a popup that just opened, the
+        // next page of a sign-up, a section that just unfolded) is not a step yet: it becomes one when the person taps it.
+        // A box that was not on screen when a BUTTON was tapped was not tapped either, even when it appears under the finger.
+        if (inside && tapSnap && tapSnap.button && Date.now() - tapSnap.t < 3000 && !tapSnap.vis.has(ft)) inside = false;
         if (!inside) { S.ignored++; log("IGNORED (focusin): focus not caused by a tap on it"); return; }
       }
 
@@ -1855,7 +1881,7 @@
         lastFieldContext = inferredType.indexOf("dob") === 0 ? "date of birth dob" : inferredType;
         lastFieldContextAt = Date.now();
       }
-      const isDatePart = ["dob", "dobYear", "dobMonth", "dobDay"].indexOf(inferredType) !== -1;
+      const isDatePart = ["dob", "dobYear", "dobMonth", "dobDay", "anyDate"].indexOf(inferredType) !== -1;
       // v21: "state" added so custom state/province dropdowns are Fields, not ClickNext
       const isSemanticPicker = ["country", "countryCode", "currency", "state"].indexOf(inferredType) !== -1;
       const clickOnly = inferredType === "clickonly";

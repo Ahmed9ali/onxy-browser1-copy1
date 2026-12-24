@@ -88,10 +88,11 @@ object AutomationEngine {
     private const val PAGE_READY_TIMEOUT_MS = 20_000L
     private const val PAGE_READY_POST_MS = 1_000L
 
-    private val DYNAMIC_FIELDS = setOf("email", "emailmobile", "confirmemail", "phone", "confirmphone", "username", "otp", "country", "countrycode", "dob", "dobyear", "dobmonth", "dobday")
+    private val DYNAMIC_FIELDS = setOf("email", "emailmobile", "confirmemail", "phone", "confirmphone", "username", "otp", "country", "countrycode", "dob", "dobyear", "dobmonth", "dobday",
+        "fathername", "mothername", "referralcode", "promocode", "idnumber", "passportnumber")
 
     // Picker-style controls that must always be recorded as Field steps, never as ClickNext.
-    private val FORCE_FIELD_TYPES = setOf("country", "countrycode", "currency", "state", "dob", "dobyear", "dobmonth", "dobday")
+    private val FORCE_FIELD_TYPES = setOf("country", "countrycode", "currency", "state", "dob", "dobyear", "dobmonth", "dobday", "anydate")
     /** Types the recorder knows but FieldTypeMapper may not: they are kept as they are instead of becoming "Assign". */
     private const val ASK_ME = "@ask"
     private val PASS_THROUGH_TYPES = setOf("website", "company", "choice", "checkbox")
@@ -223,6 +224,7 @@ object AutomationEngine {
     var hudSelectedScript by mutableStateOf<AutomationScript?>(null); private set
     var hudSelectedGroups by mutableStateOf<List<String>>(emptyList()); private set
     var hudSelectedDefaultGroup by mutableStateOf(""); private set
+    var hudChoosingData by mutableStateOf(false); private set
     var hudRunRepeatCount by mutableIntStateOf(1); private set
     var hudEditingScript by mutableStateOf<AutomationScript?>(null); private set
 
@@ -379,11 +381,12 @@ object AutomationEngine {
 
     /** Picks the data groups a script needs. Pure computation (no saving): it can run off the main thread. */
     private fun suggestGroupsFor(script: AutomationScript, context: Context?): AutomationScript {
-        if (script.groupNames.isNotEmpty() || !scriptNeedsData(script)) return script
+        if (!scriptNeedsData(script)) return script
         return try {
             if (context != null) VaultRepository.init(context)
-            val picked = DataGroupSuggester.suggest(script.steps, VaultRepository.getRecurringGroups())
-            if (picked.isEmpty()) script else script.copy(groupNames = picked.toList())
+            val groups = VaultRepository.getRecurringGroups()
+            val picked = DataGroupSuggester.complete(script.steps, groups, script.groupNames, script.knownGroups)
+            if (picked.isEmpty() || picked == script.groupNames) script else script.copy(groupNames = picked, knownGroups = groups.map { it.name })
         } catch (e: Exception) { script }
     }
 
@@ -393,14 +396,19 @@ object AutomationEngine {
         hudSelectedGroups = script0.groupNames
         hudSelectedDefaultGroup = script0.defaultGroupName
         hudRunRepeatCount = 1
+        // said BEFORE the screen shows: it must not claim "no data selected" while the groups are still being picked
+        hudChoosingData = script0.groupNames.isEmpty() && scriptNeedsData(script0)
         hudMode = HudMode.RunSetup
-        if (script0.groupNames.isEmpty() && scriptNeedsData(script0)) {
+        if (scriptNeedsData(script0)) {
             scope.launch {
                 val s = withContext(Dispatchers.Default) { suggestGroupsFor(script0, null) }
-                if (s !== script0 && hudSelectedScript?.id == script0.id && hudSelectedGroups.isEmpty()) {
-                    AutomationScriptRepository.saveScript(s)
-                    hudSelectedScript = s
-                    hudSelectedGroups = s.groupNames
+                if (hudSelectedScript?.id == script0.id && hudSelectedGroups == script0.groupNames) {
+                    if (s !== script0) {
+                        AutomationScriptRepository.saveScript(s)
+                        hudSelectedScript = s
+                        hudSelectedGroups = s.groupNames
+                    }
+                    hudChoosingData = false
                 }
             }
         }
@@ -510,7 +518,7 @@ object AutomationEngine {
     fun scriptNeedsData(script: AutomationScript): Boolean = script.steps.any { st ->
         if (st.kind != StepKind.Field || st.customValue.isNotBlank()) return@any false
         val base = VaultRepository.splitOrdinal(st.fieldType).first
-        !(base.endsWith("checkbox") || base == "choice")
+        !(base.endsWith("checkbox") || base == "choice" || base == "anydate")
     }
 
     fun startSelectedScriptRun() {
@@ -648,6 +656,8 @@ object AutomationEngine {
             return byName ?: step.buttonLabel
         }
         val looksLike = slot.ifBlank { VaultRepository.slotKey(step.fieldType) }
+        val (dateBase, dateOrdinal) = VaultRepository.splitOrdinal(looksLike)
+        if (dateBase == "anydate") return runDate(dateOrdinal)   // not a birth date: made up for the run, never taken from My Data
         val occurrence = 0
         val isDynamic = DYNAMIC_FIELDS.contains(VaultRepository.splitOrdinal(looksLike).first)
         val primary = if (isDynamic) recurringProfile else defaultProfile
@@ -676,6 +686,24 @@ object AutomationEngine {
             else (generatedDobs[n - 1] ?: runDobDate(n - 1)).plusDays(30L + r.nextInt(300))
         }
         return "%02d/%02d/%04d".format(date.dayOfMonth, date.monthValue, date.year)
+    }
+    // Other dates of one run (a start / end date, a date to compare with): a day soon after today, each one later than the one before
+    private val generatedDates = mutableMapOf<Int, java.time.LocalDate>()
+    private fun runDate(ordinal: Int): String {
+        var day = java.time.LocalDate.now()
+        for (i in 1..ordinal.coerceIn(1, 9)) {
+            val before = day
+            day = generatedDates.getOrPut(i) { before.plusDays(2L + java.util.Random().nextInt(20)) }
+        }
+        return "%02d/%02d/%04d".format(day.dayOfMonth, day.monthValue, day.year)
+    }
+    private val BIRTH_WORDS = Regex("birth|\\bdob\\b|born|\\bage\\b|bday", RegexOption.IGNORE_CASE)
+    private val OTHER_DATE_WORDS = Regex("target|comparison|compare|appointment|booking|delivery|travel|event|meeting|schedule|reservation|current|today|deadline|due date", RegexOption.IGNORE_CASE)
+    /** A date box that is plainly not a date of birth: its own words say what else it is, and none says "birth". */
+    private fun isOtherDate(label: String, name: String, domId: String): Boolean {
+        val words = "$label $name $domId"
+        if (BIRTH_WORDS.containsMatchIn(words)) return false
+        return isRangeDateLabel(label) || OTHER_DATE_WORDS.containsMatchIn(words)
     }
     private fun runDobDate(n: Int): java.time.LocalDate {
         runDob(n)
@@ -716,7 +744,7 @@ object AutomationEngine {
             put("xpath", step.xpath)
             put("hints", JSONArray(hints))
             put("wanted", value)
-            put("fieldType", step.fieldType.lowercase().replace(Regex("(?<=[a-z])[2-9]$"), ""))   // "dob2" -> "dob"
+            put("fieldType", step.fieldType.lowercase().replace(Regex("(?<=[a-z])[2-9]$"), "").replace("anydate", "dob"))   // "dob2" -> "dob"; any date is typed like a date
             put("humanize", humanize)
             put("hudTop", hudPositionTop)
             if (skipOpen) put("skipOpen", true)
@@ -1108,6 +1136,7 @@ object AutomationEngine {
                 recentFilled.clear()
                 filledByBase.clear()
                 generatedDobs.clear()
+                generatedDates.clear()
             }
             // fields of the same type on one page (two dates of birth...) each need their own value
             // The 2nd one gets its own data pool: "dob", "dob2", "dob3"...
@@ -1117,7 +1146,7 @@ object AutomationEngine {
             for ((i, st) in script.steps.withIndex()) {
                 if (st.kind != StepKind.Field || st.customValue.isNotBlank()) continue
                 val (base, explicit) = VaultRepository.splitOrdinal(st.fieldType)
-                if (base.endsWith("checkbox") || base == "choice") continue   // carry no stored data
+                if (base.endsWith("checkbox") || base == "choice" || base == "anydate") continue   // carry no stored data
                 val ord = if (explicit > 1) explicit else (seenOfType[base] ?: 0) + 1
                 if (explicit <= 1) seenOfType[base] = ord
                 val slot = if (ord > 1) base + ord else base
@@ -2173,7 +2202,7 @@ object AutomationEngine {
                 learnedType != null -> learnedType
                 looksLike.lowercase() in PASS_THROUGH_TYPES -> looksLike.lowercase()
                 else -> FieldTypeMapper.normalizeLooksLike(looksLike)
-            }
+            }.let { if (it == "dob" && learnedType == null && isOtherDate(obj.optString("displayLabel", ""), name, domId)) "anydate" else it }
             val baseNow = VaultRepository.splitOrdinal(basePlain).first
             val curUrl = webViewOfTab(tabId)?.url.orEmpty()
             // the same dropdown again: same type + same frame + same selector (or same label on the same origin, or within 1.5 s: zomato's flag and +NN are two taps of ONE control)
@@ -2230,13 +2259,13 @@ object AutomationEngine {
                 plainType == "company" -> "Company Input"
                 plainType == "checkbox" -> FieldTypeMapper.fieldRowLabel("checkbox", obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
                 plainType == "choice" -> "Choose " + choiceLabel(obj, chosenNow)
-                // a date range ("Start date", "End date", "Check-in") is named by the page's own words, not "Date Of Birth"
-                plainType == "dob" && isRangeDateLabel(obj.optString("displayLabel", "")) ->
+                // any other date ("Start date", "Check-in", "Target comparison date") is named by the page's own words, not "Date Of Birth"
+                plainType == "anydate" && obj.optString("displayLabel", "").isNotBlank() ->
                     obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim().take(40) + " Input"
                 else -> FieldTypeMapper.fieldRowLabel(plainType, obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
             }
             if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" && tickName.isBlank() &&
-                !(plainType == "dob" && isRangeDateLabel(obj.optString("displayLabel", "")))) {
+                !(plainType == "anydate" && obj.optString("displayLabel", "").isNotBlank())) {
                 rawLabel = if (rawLabel.endsWith(" Input")) rawLabel.removeSuffix(" Input") + " $ordinal Input" else "$rawLabel $ordinal"
             }
             val displayLabel = sanitizeString(rawLabel, 100)
@@ -2356,6 +2385,16 @@ object AutomationEngine {
 
     fun assignFieldTypeToStep(id: String, canonicalType: String) {
         if (hudMode != HudMode.Recording) return
+        if (canonicalType == FieldTypeMapper.CLICK_ONLY) {
+            // not a field after all (a button recorded as one): a plain tap on the same control
+            hudRecordedSteps = hudRecordedSteps.map {
+                if (it.id != id) it else {
+                    val caption = it.displayLabel.removeSuffix(" Input").trim().ifBlank { "Button" }
+                    it.copy(kind = StepKind.ClickNext, fieldType = "", customValue = "", buttonLabel = caption, displayLabel = caption, verified = true)
+                }
+            }
+            return
+        }
         learnFrom(hudRecordedSteps.firstOrNull { it.id == id }, canonicalType)
         hudRecordedSteps = hudRecordedSteps.map { if (it.id == id) it.copy(fieldType = canonicalType, displayLabel = FieldTypeMapper.fieldRowLabel(canonicalType, it.displayLabel), verified = true) else it }
     }

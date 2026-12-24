@@ -120,3 +120,18 @@ Single source of truth for Onyx Browser capabilities and status.
 - **A picker that opens as a new page:** replay notices the page change, picks the row on the new page and waits for the form to come back
   (`AutomationEngine.pickOnListPage`).
 - **Wheels:** a column list longer than its window is never scrolled inside it, and every drag starts on the wheel.
+
+### Round 9 notes
+
+- **A box is recorded only when it is tapped.** A box the page focuses by itself (the email box of a popup, the next page of a sign-up, a section
+  that just opened) is not a step until the person taps it.
+- **Drawn shapes:** each clickable shape inside an `<svg>` is its own step; a wrapper holding several clickable things is not one control.
+- **One-country code pickers** are a choice as soon as their list opens.
+- **Country search:** the name is written in the language and script whose country names appear on the page (Simplified or Traditional Chinese,
+  Russian, ...), and the search waits for late results.
+- **Field types added:** Father Name, Mother Name, Referral Code, Promo / Coupon Code, ID Number, Passport Number, Nationality, Date (not birth).
+  A date whose own words say it is something else (target / start / appointment...) is made up for the run, not read from My Data.
+- **"Button (click only)"** in the type picker turns a recorded field into a plain tap.
+- **Data groups:** a group made after a script was saved is ticked for it if nothing ticked serves that field; a script that needs no data shows
+  its groups collapsed; Setup Run says "Picking data…" while the choice is being made.
+
