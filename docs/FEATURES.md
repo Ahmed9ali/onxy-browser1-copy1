@@ -158,3 +158,13 @@ Single source of truth for Onyx Browser capabilities and status.
   the list closes are steps again.
 - **One-country picker:** replay reads the dial code from the whole option, not only from the country name, so an unchanged "+27" is a success.
 - **Masked phone boxes** that hold fewer digits than the dataset number count as filled when the box is full (phone types only).
+
+### Round 12 notes
+
+- **Country shown as its dial code** (`+27` after picking "South Africa") passes the engine's "what does the control show" check.
+- **A masked phone box** that takes fewer digits than the data, or writes its own dial code in front, counts as filled (phone types only).
+- **Day / month / year** drop-downs in a long form are date parts. A card or document expiry box is not a date of birth.
+- **Colour, slider and time** boxes keep the picked value on the step. **File boxes** record no step (a script cannot choose a file).
+- Switches, tick boxes, radios and pressed / not pressed buttons are never treated as drop-downs; tree menus record every tap.
+- **Not replayed as such:** double click, right click, click-and-hold (replayed as one tap), drag and drop, drawing, text selection, hover menus.
+- `tools/automation-tests/fixtures/practicelab.html` is the practice page these are tested on.

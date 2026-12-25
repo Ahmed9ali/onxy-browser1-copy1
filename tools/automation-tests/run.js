@@ -853,10 +853,20 @@ test("R11 mrd: the only country replays without an error, when its list fades ou
     p = await open("mrdone.html?label", { exec: true });
     const r = await p.exec("fill", { id: "", css, fieldType: "choice", wanted: "South Africa", tag: "div" });
     need(r.ok, css + ": " + JSON.stringify(r));
+    // the app then reads the control again (gateChoice): it must agree, or the step is reported as skipped
+    await p.wait(1500);
+    const sh = await p.exec("shown", { id: "", css, fieldType: "choice", wanted: "South Africa", tag: "div" });
+    need(!sh.found || sh.match, css + ": shown " + JSON.stringify(sh));
     await p.close();
   }
 });
 
+test("R12 batery: the box drops its placeholder once typed in", async ({ open }) => {
+  const p = await open("maskfull.html?drop", { exec: true });
+  const r = await p.exec("fill", { id: "p", css: "#p", fieldType: "phone", wanted: "8794549636", tag: "input" });
+  need(r.ok, JSON.stringify(r));
+  await p.close();
+});
 test("R11 batery: a masked phone box filled to its last slot is a success", async ({ open }) => {
   const p = await open("maskfull.html", { exec: true });
   const r = await p.exec("fill", { id: "p", css: "#p", fieldType: "phone", wanted: "8398081701", tag: "input" });
@@ -865,6 +875,90 @@ test("R11 batery: a masked phone box filled to its last slot is a success", asyn
   const bad = await p.exec("fill", { id: "p", css: "#p", fieldType: "text", wanted: "8398081701", tag: "input" });
   need(!bad.ok, "a plain text step must still report it: " + JSON.stringify(bad));
   await p.close();
+});
+
+// ---- R12: the practice lab page (every kind of control): record, then replay on a fresh copy
+const labTaps = async (p, list) => { for (const q of list) { await p.tap(q); await p.wait(250); } };
+// the page has a deliberately broken image: its 404 is not a script error
+const labFin = (p, sim, want) => { p.errors.splice(0, p.errors.length, ...p.errors.filter(e => !/status of 404/.test(e))); return fin(p, sim, want); };
+const labPick = async (p, q, v) => { await p.tap(q); await p.page.selectOption(q, v); await p.wait(350); };
+const labFill = async (r, st, wanted) => {
+  const x = await r.exec("fill", { id: "", css: st.css, fieldType: st.type.toLowerCase(), wanted, tag: "" });
+  need(x.ok, st.type + " " + st.label + ": " + JSON.stringify(x));
+};
+test("R12 lab: day / month / year drop-downs in a long form are date parts; names leave the options out", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  await labPick(p, "#day", "5"); await labPick(p, "#month", "Mar"); await labPick(p, "#year", "1999");
+  await labTaps(p, ["#regForm [value=female]"]); await labPick(p, "#country", "India"); await labPick(p, "#state", "Karnataka");
+  await p.wait(900);
+  const labels = sim.steps.map(s => s.label);
+  need(JSON.stringify(labels) === JSON.stringify(["Day", "Month", "Year", "Gender", "Country", "State"]), JSON.stringify(labels));
+  await labFin(p, sim, ["dobDay", "dobMonth", "dobYear", "choice=Female", "choice=India", "choice=Karnataka"]);
+});
+test("R12 lab: a CVV box keeps its own step next to a radio group", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  await labTaps(p, ["#pay-cvv", "[value=UPI]", "#pay-pin"]);
+  await p.wait(900);
+  need(sim.steps[1] && sim.steps[1].label === "Method", JSON.stringify(sim.steps.map(s => s.label)));
+  await labFin(p, sim, ["unknown", "choice=UPI", "unknown"]);
+});
+test("R12 lab: a tree menu and a tick-box drop-down record every tap, and replay", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  await labTaps(p, ["summary >> text=Checkbox multi-select", "#chk [value=API]", "summary >> text=Nested menu", "summary >> text=Courses", "summary >> text=Selenium", "button >> text=Python"]);
+  await p.wait(900);
+  const steps = sim.steps.slice();
+  await labFin(p, sim, ["click", "checkbox", "click", "click", "click", "click"]);
+  const r = await open("practicelab.html", { exec: true });
+  for (const st of steps) {
+    if (st.type === "checkbox") await labFill(r, st, "true");
+    else { const x = await r.exec("click", { id: "", css: st.css, labels: [st.label], recent: [] }); need(x.ok, st.label + ": " + JSON.stringify(x)); }
+    await r.wait(300);
+  }
+  need(await r.page.evaluate(() => document.querySelector("#chk [value=API]").checked && /Python/.test(document.querySelector("#log").textContent)), "page state");
+  await r.close();
+});
+test("R12 lab: colour, slider and time keep the picked value; a file box is no step", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  for (const [q, v] of [["#type-color", "#ff0000"], ["#type-range", "80"], ["#type-time", "14:30"]]) {
+    await p.tap(q); await p.page.$eval(q, (e, x) => { e.value = x; e.dispatchEvent(new Event("change", { bubbles: true })); }, v); await p.wait(400);
+  }
+  await labTaps(p, ["#job-resume"]);
+  await p.wait(900);
+  const steps = sim.steps.slice();
+  await labFin(p, sim, ["choice=#ff0000", "choice=80", "choice=14:30"]);
+  const r = await open("practicelab.html", { exec: true });
+  for (const st of steps) {
+    await labFill(r, st, st.value);
+    const sh = await r.exec("shown", { id: "", css: st.css, fieldType: "choice", wanted: st.value });
+    need(!sh.found || sh.match, st.label + ": " + JSON.stringify(sh));
+  }
+  await r.close();
+});
+test("R12 lab: custom widgets (list, dial code, button radios, switches, toggle chips) record and replay", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  await labTaps(p, ["#plan .dd-btn", "#plan li >> text=Pro", "#dial .dd-btn", "#dial li >> text=+44", "#dialPhone", "#speed >> text=Express", "#news", "#dark", "#tags >> text=Cricket"]);
+  await p.wait(900);
+  const steps = sim.steps.slice();
+  need(steps.length === 7 && steps[1].label === "Country code" && steps[3].value === "Express", JSON.stringify(steps.map(s => [s.label, s.value])));
+  await p.close();
+  const r = await open("practicelab.html", { exec: true });
+  for (const st of steps) {
+    if (st.kind === "ClickNext") { const x = await r.exec("click", { id: "", css: st.css, labels: [st.label], recent: [] }); need(x.ok, st.label + ": " + JSON.stringify(x)); }
+    else await labFill(r, st, st.value || (st.type === "phone" ? "9876543210" : "true"));
+    await r.wait(300);
+  }
+  const got = await r.page.evaluate(() => [...document.querySelectorAll("#plan .dd-btn, #dial .dd-btn, #custom-widgets [aria-checked=true], #custom-widgets [aria-pressed=true]")].map(e => e.textContent).join(","));
+  need(got === "Pro,+44,Express,Subscribe to newsletter,Dark mode,Cricket", got);
+  await r.close();
+});
+test("R12 lab: masked phone with its own dial code, and a card expiry that is not a birth date", async ({ open, sim }) => {
+  const p = await open("practicelab.html");
+  await labTaps(p, ["#more-fields [name=mmyy]", "#masked"]);
+  await p.wait(900);
+  await labFin(p, sim, ["unknown", "phone"]);
+  const r = await open("practicelab.html", { exec: true });
+  await labFill(r, { css: "#masked", type: "phone", label: "Masked mobile" }, "9876543210");
+  await r.close();
 });
 
 run(T, process.argv[2]);

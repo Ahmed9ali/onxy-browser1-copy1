@@ -322,7 +322,7 @@
     return out;
   }
   // v46: replay log lines (adb logcat | grep WebConsole)
-  function wlog() { try { console.log("WebConsole: [run] " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
+  function wlog() { try { console.log("WebConsole: [run] (v50) " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
   function findElement(p) {
     var inShadow = String(p.css || "").indexOf(" >>> ") >= 0;
     var tries = [
@@ -1443,16 +1443,18 @@
     try { box.dispatchEvent(new win.KeyboardEvent("keyup", { key: v.slice(-1), bubbles: true })); } catch (_) {}
     await sleep(600);
   }
-  // a masked number box holding fewer digits than the data has ("+27 XX-XXX-XXXX" takes 9, the dataset number has 10): the
-  // box is full of the number's first digits, so there is nothing more that could be typed into it
-  function filledToTheMask(el, wanted) {
-    var shown = String(el.value || ""), ph = String(el.getAttribute("placeholder") || "");
+  // a number box holding the first digits of the data's number and no more ("+27 XX-XXX-XXXX" takes 9, the dataset number has 10).
+  // By now the whole number was written into it at least twice, so what it holds is all it takes.
+  function filledToTheMask(el, wanted, mask) {
+    var shown = String(el.value || ""), ph = String(mask || el.getAttribute("placeholder") || "");
     var code = /^\s*\+\s?\d{1,4}(?=[\s\-(])/;
     var have = shown.replace(code, "").replace(/\D/g, ""), want = String(wanted || "").replace(/\D/g, "");
     if (have.length < 6 || have.length >= want.length || want.indexOf(have) !== 0) return false;
     var slots = ph.replace(code, "").replace(/[^0-9Xx#_•]/g, "").length;
     var max = el.maxLength;
-    return slots === have.length || (max > 0 && shown.length >= max);
+    var full = slots === have.length || (max > 0 && shown.length >= max) || (have.length >= 7 && want.length - have.length <= 2);
+    if (full) wlog("phone box is full:", have.length, "of", want.length, "digits");
+    return full;
   }
   // the dial code written on the row of an option. The element found for a country is often only its NAME, with the code in the block
   // beside it (mrd.com), so the row is widened while it still holds one code and is still one line of text.
@@ -1464,6 +1466,15 @@
       if (codes) return codes.length === 1 ? codes[0].replace(/\s/g, "") : "";
     }
     return "";
+  }
+  function onlyDialCode(t) {
+    var codes = (String(t || "").match(/\+\s?\d{1,4}(?!\d)/g) || []).map(function (c) { return c.replace(/\s/g, ""); });
+    return codes.length && codes.every(function (c) { return c === codes[0]; }) ? codes[0] : "";
+  }
+  // what a picked country looks like once it is in the control: many show only its dial code ("+27" for "South Africa")
+  function notePick(p, code) {
+    g.__ddgPicked = code ? { wanted: String(p.wanted), css: String(p.css || ""), code: code } : null;
+    wlog("picked", p.wanted, "code=" + (code || "-"));
   }
   async function ddPick(trigger, p, wanted, opened, startHref) {
     var DD = g.__ddgDD;
@@ -1481,7 +1492,9 @@
     }
     if (!row) return null;
     var before = DD.valueOf(trigger);
-    var rowCode = rowDialCode(DD, row);   // read before the click: the list may be gone afterwards
+    // read before the click: the list may be gone afterwards. A list that writes only one code at all has only that one to give
+    var rowCode = rowDialCode(DD, row) || onlyDialCode(DD.rowText(info.root));
+    notePick(p, rowCode);
     var res = await clickOption(row, trigger, p);
     if (res && res.ok && res.ticked) return res;   // the row itself shows the tick; the control only changes after "Set" / closing
     if (res && res.ok) {
@@ -1534,6 +1547,13 @@
         }
       }
     } catch (_) {}
+    // a step that points at the wrapper of a drop-down: the list opens from the one button inside it
+    try {
+      if (!trigger.matches("button,select,input,[role=button],[role=combobox],[aria-haspopup],[tabindex]")) {
+        var openers = trigger.querySelectorAll("[aria-haspopup],[role=combobox]");
+        if (openers.length === 1) trigger = openers[0];
+      }
+    } catch (_) {}
     var before = text(trigger);
     if (valueMatches(before, p, false)) return { ok: true, via: "already set" };
     var opened = !!p.skipOpen, startHref = location.href;
@@ -1557,6 +1577,7 @@
       }
       return { ok: false, err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
     }
+    notePick(p, onlyDialCode(text(found)));
     return await clickOption(found, trigger, p);
   }
 
@@ -2943,6 +2964,7 @@
       function setValue(v) { setter.call(el, v); }
 
       var isDob = /^dob/.test(p.fieldType);
+      var maskBefore = String(el.getAttribute("placeholder") || "");   // gone once typed into, on many sites
       var value = wanted;
       if (type === "date" || type === "datetime-local" || type === "month" || type === "week") {
         var d = parseDate(wanted);
@@ -3017,7 +3039,9 @@
         }
       }
       var ok = el.value === value || sameEntered(el.value, value) ||
-        (/^(phone|confirmphone|emailmobile)\d*$/.test(lower(p.fieldType || "")) && filledToTheMask(el, wanted));
+        (/^(phone|confirmphone|emailmobile)\d*$/.test(lower(p.fieldType || "")) && (filledToTheMask(el, wanted, maskBefore) ||
+          // the mask writes its own dial code in front of the whole number ("+91 98765-43210")
+          String(el.value).replace(/^\s*\+\s?\d{1,4}(?=[\s\-(])/, "").replace(/\D/g, "") === String(wanted).replace(/\D/g, "")));
       return J(ok ? { ok: true } : { ok: false, err: 'value did not stick (page shows "' + String(el.value).slice(0, 24) + '", wanted "' + String(value).slice(0, 24) + '", input type ' + (type || "text") + ")" });
     } catch (e) { return J({ ok: false, err: "fill error: " + (e && e.message || String(e)) }); }
   }
@@ -3236,7 +3260,8 @@
       if ((stn === "input" && (sty === "radio" || sty === "checkbox")) || se.getAttribute("role") === "radio") return J({ ok: true, found: false });
       var shown = stn === "select" ? Array.prototype.map.call(se.selectedOptions || [], function (o) { return o.text; }).join(" ") : (String(se.value || "") || text(se) || "");
       try {
-        for (var sq = se.parentElement, sd = 0; sq && sd < 3; sd++, sq = sq.parentElement) {
+        // a colour / slider / time box shows its own value; the words around it ("range") are not it
+        for (var sq = /^(range|color|time)$/.test(sty) ? null : se.parentElement, sd = 0; sq && sd < 3; sd++, sq = sq.parentElement) {
           var ct = String(sq.innerText || sq.textContent || "").replace(/\s+/g, " ").trim();
           if (ct.length > 80) break;
           if (ct.length > shown.length) shown = ct;
@@ -3244,6 +3269,9 @@
       } catch (_) {}
       shown = shown.replace(/\s+/g, " ").trim().slice(0, 120);
       var sm = false; try { sm = valueMatches(shown, params, true); } catch (_) {}
+      var pc = g.__ddgPicked;
+      if (!sm && pc && pc.wanted === String(params.wanted) && pc.css === String(params.css || ""))
+        sm = (shown.match(/\+\s?\d{1,4}(?!\d)/g) || []).some(function (c) { return c.replace(/\s/g, "") === pc.code; });
       return J({ ok: true, found: true, text: shown, match: sm });
     }
     // v49: the markup the replay is looking at, for the log (what a failed pick really faced)

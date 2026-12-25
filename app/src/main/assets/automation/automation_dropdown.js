@@ -147,7 +147,12 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (!el || el.nodeType !== 1) return false;
       if (el.tagName === "SELECT") return true;
       if (el.ownerSVGElement) return false;   // v47: a shape drawn inside an <svg> is a button of its own, never a dropdown
-      if (/^(checkbox|radio|submit|reset|image|file|range|color)$/i.test(el.type || "")) return false;
+      if (/^(checkbox|radio|submit|reset|image|file|range|color|password)$/i.test(el.type || "")) return false;
+      // a switch, a tick box, a radio or a pressed / not pressed button flips itself: it opens nothing
+      if (/^(switch|checkbox|radio)$/i.test(el.getAttribute("role") || "") || el.hasAttribute("aria-pressed")) return false;
+      // a disclosure that holds tick boxes or further disclosures (a tree menu) is not a drop-down: every tap in it is its own step
+      if (el.tagName === "SUMMARY" && el.parentElement && (el.parentElement.querySelector("details,input[type=checkbox],input[type=radio]") ||
+        (el.parentElement.parentElement && el.parentElement.parentElement.closest("details")))) return false;
       const role = (el.getAttribute("role") || "").toLowerCase();
       const hp = (el.getAttribute("aria-haspopup") || "").toLowerCase();
       const widget = role === "combobox" || role === "listbox" || hp === "listbox" || hp === "true";
@@ -305,6 +310,15 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       return bars === 1 && prose >= 1;
     } catch (_) { return false; }
   }
+  // options that stand in a <fieldset> in the page's flow are a question of the form, not the list of the box beside them
+  function formGroup(rows) {
+    try {
+      const set = rows[0].closest("fieldset");
+      if (!set || !set.querySelector("legend") || !rows.every(function (r) { return set.contains(r) && (r.matches("input[type=radio],input[type=checkbox]") || r.querySelector("input[type=radio],input[type=checkbox]")); })) return false;
+      for (let q = set; q && q !== document.body; q = q.parentElement) if (/^(absolute|fixed)$/.test(getComputedStyle(q).position)) return false;
+      return true;
+    } catch (_) { return false; }
+  }
   // Is root a popup of values? Every rejection says why in the log. ctx: { host, pickerType, log, page }
   function popupInfo(root, ctx) {
     ctx = ctx || {};
@@ -337,6 +351,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (rows.length === 2 && rows.every(function (r) { return r.tagName === "BUTTON"; })) return why("2 buttons (a dialog)");
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return why("menu items");
       if (dialogBlocks(rows)) return why("a message with its buttons (a dialog)");
+      if (formGroup(rows)) return why("a form's own radio / tick-box group");
       let tl = 0; rows.forEach(function (r) { tl += rowText(r).length; });
       if (tl / rows.length > 60) return why("rows are long text (" + Math.round(tl / rows.length) + ")");
       if (!pickerPage && rows.filter(isRealLink).length / rows.length >= 0.5) return why("rows are links to other pages");
@@ -570,7 +585,7 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       if (floating && host && (floating === host || floating.contains(host)) && hostLive) return null;
       if (floating && floating.closest("[role=menu],nav")) return null;
       if (rows.some(function (r) { return (r.getAttribute("role") || "") === "menuitem"; })) return null;
-      if (dialogBlocks(rows)) return null;
+      if (dialogBlocks(rows) || formGroup(rows)) return null;
       if (rows.every(function (r) { return dateRow(rowText(r)); })) return null;
       if (!pageList && rows.filter(isRealLink).length / rows.length >= 0.5) return null;
       // ticks, radios and boxes of a form are controls, not rows (a floating multi-select menu keeps its tick rows)

@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v49";
+  const VERSION = "v50";
   const DEBUG = true;
 
   function log() {
@@ -445,6 +445,15 @@
     return "/" + path.join("/");
   }
 
+  // the words of a <label>, without the control it wraps ("Grade" + <select> with 4 options is "Grade", not "Grade Select 9 10 11 12")
+  function captionOf(lab) {
+    try {
+      if (!lab.querySelector("select,textarea")) return lab.innerText || lab.textContent || "";
+      const c = lab.cloneNode(true);
+      Array.prototype.forEach.call(c.querySelectorAll("select,textarea,input"), function (n) { n.remove(); });
+      return c.textContent || "";
+    } catch (_) { return ""; }
+  }
   function getLabel(el) {
     if (!el) return "";
     let label = "";
@@ -454,7 +463,7 @@
         (/^(checkbox|switch)$/i.test((el.getAttribute && el.getAttribute("role")) || "") && !(el.innerText || el.textContent || "").trim())) { const own = ownLabelText(el); if (own) return own; }
     if (el.tagName === "SELECT") {
       // v24: never use the option list as a label (it is every option's text).
-      let l = el.labels && el.labels.length ? (el.labels[0].innerText || el.labels[0].textContent) : "";
+      let l = el.labels && el.labels.length ? captionOf(el.labels[0]) : "";
       l = l || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("name") || el.id || "";
       return l.replace(/\s+/g, " ").trim().slice(0, 100);
     }
@@ -549,6 +558,13 @@
       }
       // the words around the options that are not an option: "Gender:", "Years of Experience:"
       let txt = cleanText(c ? (c.innerText || c.textContent) : "");
+      // options written with no space between them ("MaleFemale"): take the labels out instead of matching their words
+      if (c && c.querySelector && c.querySelector("label input[type=radio]")) {
+        const k = c.cloneNode(true);
+        Array.prototype.forEach.call(k.querySelectorAll("label,input"), function (n) { n.remove(); });
+        const t = cleanText(k.textContent).replace(/[\s*:]+$/, "");
+        if (t && t.length <= 40) return t;
+      }
       grp.members.map(function (m) { return ownLabelText(m) || cleanText(m.value); }).filter(Boolean).sort(function (a, b) { return b.length - a.length; }).forEach(function (o) {
         txt = txt.replace(new RegExp("(^|\\s)" + o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=\\s|$)", "g"), " ");
       });
@@ -574,13 +590,23 @@
       const ids = [el.id, el.getAttribute && el.getAttribute("name")].filter(Boolean);
       const isIdLike = ids.indexOf(raw) >= 0 || /^react-select-\d+/i.test(raw) || /^:r/.test(raw);
       if (!isIdLike) return raw;
+      if (el.tagName === "SELECT" && /^[a-z]{3,}$/i.test(raw)) return raw.charAt(0).toUpperCase() + raw.slice(1);
       const near = localContext(el, true);
-      if (near && near.length <= 40 && !/^react-select/i.test(near)) return near;
+      if (near && near.length <= 40 && !/^react-select/i.test(near) && !isHeadingText(el, near)) return near;
       const words = raw.replace(/^react-select-\d+-/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").replace(/\b(input|field|txt|text)\b/ig, "").replace(/\s+/g, " ").trim();
       return words ? words.charAt(0).toUpperCase() + words.slice(1) : raw;
     } catch (_) { return label; }
   }
 
+  function isHeadingText(el, t) {
+    try {
+      for (let q = el.parentElement, d = 0; q && d < 5 && q !== document.body; d++, q = q.parentElement) {
+        const h = q.querySelectorAll("h1,h2,h3,h4");
+        for (let i = 0; i < h.length; i++) if (cleanText(h[i].textContent) === cleanText(t)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
   function localContext(el, tight) {
     if (!el || !el.closest) return "";
     const selectors = [
@@ -667,6 +693,14 @@
     if (el.tagName === "SELECT") shape = selectShape(el);
     else if (yearInputLike(el)) shape = "year";
     if (!shape) return "";
+    // the neighbours first: in a long form the three boxes share no small wrapper of their own
+    if (el.tagName === "SELECT") {
+      const near = [shape];
+      ["previousElementSibling", "nextElementSibling"].forEach(function (dir) {
+        for (let n = el[dir]; n && n.tagName === "SELECT"; n = n[dir]) { const sh = selectShape(n); if (!sh) break; near.push(sh); }
+      });
+      if (near.indexOf("month") !== -1 && near.filter(function (v, i) { return near.indexOf(v) === i; }).length >= 2) return shape;
+    }
     let cur = el.parentElement;
     for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
       const sels = cur.querySelectorAll("select,input");
@@ -763,6 +797,7 @@
     const role = (el.getAttribute("role") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
     const c = (own + " " + context + " " + freshContext).replace(/\s+/g, " ").trim();
+    if (tag === "input" && /expir|valid (thru|until|till)/.test(c) && (/^(date|month)$/.test(type) || /mm\s*\/\s*yy/.test(c))) return "unknown";
     // a box that takes a date AND a time (or a month / week) is a date box: its date comes from the dob data
     if (tag === "input" && /^(datetime-local|month|week)$/.test(String(el.getAttribute("type") || "").toLowerCase())) return "dob";
 
@@ -1906,7 +1941,8 @@
       if (!wheel && (type === "radio" || role === "radio")) {
         radioGrp = radioGroupOf(actual);
         if (radioGrp) {
-          radioOption = ownLabelText(actual) || cleanText(actual.value || "");
+          radioOption = ownLabelText(actual) || cleanText(actual.value || "") ||
+            (actual.getAttribute("role") === "radio" ? cleanText(actual.textContent).slice(0, 80) : "");   // a button that is a radio
           const prevG = RADIOGRP.get(radioGrp.container);
           if (prevG && !FORGOTTEN.has(prevG.fid) && radioOption) {
             prevG.meta.chosen = radioOption;
@@ -1966,6 +2002,9 @@
         }, 650);
       } catch (_) {}
 
+      // a file box can only be filled by the person (no script may choose a file): a step for it could only fail at replay
+      if (!wheel && actual.tagName === "INPUT" && actual.type === "file") { ignore("IGNORED (" + src + "): a file box cannot be replayed", actual); return; }
+
       let label = wheel ? "date wheel" : getLabel(actual);
       // v29: a step labelled with the page title is a tap on the page / a frame, not on a control
       try {
@@ -2022,7 +2061,7 @@
         frameHost: IS_TOP ? "" : frameKey(),
         frameDepth: IS_TOP ? 0 : frameDepth(),
         frameUrl: IS_TOP ? "" : String(location.href).slice(0, 200),
-        displayLabel: radioGrp ? radioGroupLabel(radioGrp, actual) : (niceLabel(actual, label) || "Element"),
+        displayLabel: radioGrp ? radioGroupLabel(radioGrp, actual) : (dialOnly(label) && kind === "Field" ? "Country code" : niceLabel(actual, label) || "Element"),   // "+91" is a value, not a name
         wheel: !!wheel,
         chosen: radioGrp && radioOption ? radioOption : (isChoice ? chosenNow(actual) : ""),
         buttonLabel: kind === "ClickNext" ? (shortCaption(label, path[0]) || "Button") : "",
@@ -2074,11 +2113,29 @@
           displayLabel: payload.displayLabel, ariaLabel: payload.ariaLabel, placeholder: payload.placeholder });
       }
 
+      // a colour, slider or time box holds a value picked from the system's own picker: it is stored on the step, like a list choice
+      if (kind === "Field" && actual.tagName === "INPUT" && /^(color|range|time)$/.test(actual.type)) keepPicked(actual, payload);
+
       // (a text box is only blurred to keep the keyboard away; the input of a dropdown must keep focus or the page closes its own list)
       if (isTextField(actual) && !sessionStarted) { try { actual.blur(); } catch (_) {} }
     } catch (err) {
       warn("processEvent failed:", err && err.message);
     }
+  }
+
+  const PICKED = new WeakMap();   // input -> the step that stores its value
+  function keepPicked(box, step) {
+    const had = PICKED.has(box);
+    PICKED.set(box, step);
+    if (had) return;
+    const send = function () {
+      const st = PICKED.get(box);
+      if (!S.active || !box.value) return;
+      const upd = { kind: "Update", op: "choice", fid: st.fid, chosen: String(box.value), cssSelector: st.cssSelector, xpath: st.xpath, frameHost: st.frameHost, frameDepth: st.frameDepth, seq: ++S.seq };
+      S.pending.set(upd.seq, { el: box, label: "picked " + box.value });
+      sendToBridge(upd, box);
+    };
+    box.addEventListener("change", send);
   }
 
   // ---- listeners (window + capture) ----
