@@ -423,12 +423,16 @@ object VaultRepository {
 
         if (!anyFound) return null
 
-        // a 2nd / 3rd date with no dataset of its own takes the NEXT value of "dob": with dob, dob2, dob3 on a page and only a
+        // a 2nd / 3rd box with no dataset of its own takes the NEXT value of the plain pool: with dob, dob2, dob3 on a page and only a
         // "dob3" dataset, dob2 gets the 2nd "dob" value; with only a "dob2" dataset, dob3 gets the 2nd one (ranks, not numbers)
-        var dobRank = if ("dob" in needs) 1 else 0
-        for (nk in needs.keys.filter { val (b, o) = splitOrdinal(it); b == "dob" && o > 1 && it !in poolsPresent }.sortedBy { splitOrdinal(it).second }) {
-            chosenLists["dob"]?.getOrNull(dobRank)?.let { chosenFields[nk] = it }
-            dobRank++
+        // The same holds for every type ("phone3", "phone4" with one phone dataset: a different number for each box)
+        val unserved = needs.keys.filter { splitOrdinal(it).second > 1 && it !in poolsPresent }.groupBy { splitOrdinal(it).first }
+        for ((base, keys) in unserved) {
+            var rank = if (base in needs) 1 else 0
+            for (nk in keys.sortedBy { splitOrdinal(it).second }) {
+                chosenLists[base]?.getOrNull(rank)?.let { chosenFields[nk] = it }
+                rank++
+            }
         }
 
         chosenFields["password"]?.let { pwd -> chosenFields["confirmpassword"] = pwd }

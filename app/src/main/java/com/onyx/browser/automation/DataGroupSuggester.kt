@@ -22,6 +22,8 @@ object DataGroupSuggester {
     /** Does [group] hold the values of pool [key]? The name decides first ("referral code" = referralcode, "emails" = email), then the entries. */
     fun matches(group: VaultGroup, key: String): Boolean {
         val base = VaultRepository.splitOrdinal(key).first
+        // an "Email/Mobile" box is served by plain e-mail data or plain phone data as well
+        if (base == "emailmobile" && (matches(group, "email") || matches(group, "phone"))) return true
         val gk = VaultRepository.slotKey(group.name)
         if (gk == key || VaultRepository.splitOrdinal(group.name).first == base && VaultRepository.splitOrdinal(group.name).second <= 1 && key == base) return true
         if (VaultRepository.similarKey(gk, listOf(key)) != null) return true
@@ -35,7 +37,7 @@ object DataGroupSuggester {
 
     /**
      * What [groups] (the ticked data and the default data) do not cover, step by step, so the person knows which dataset to make.
-     * A confirm box repeats the box above it (no data of its own), and a 2nd / 3rd date is served by the plain "dob" data too.
+     * A confirm box repeats the box above it (no data of its own), and a 2nd / 3rd box is served by the plain data of its type too.
      */
     fun missing(steps: List<RecordedStep>, groups: List<VaultGroup>): List<Missing> {
         val out = linkedMapOf<String, MutableList<Int>>()
@@ -44,7 +46,7 @@ object DataGroupSuggester {
             // neededPools sees one step only: the number of a 2nd date / e-mail is already part of the step's type
             val (base, ord) = VaultRepository.splitOrdinal(pool)
             if (base.startsWith("confirm")) return@forEachIndexed
-            val served = groups.any { matches(it, pool) || (ord > 1 && base == "dob" && matches(it, base)) }
+            val served = groups.any { matches(it, pool) || (ord > 1 && matches(it, base)) }
             if (!served) out.getOrPut(pool) { mutableListOf() }.add(i + 1)
         }
         return out.map { (pool, nums) ->
@@ -92,7 +94,11 @@ object DataGroupSuggester {
             if (fit.isEmpty()) continue
             // a group named exactly like the pool comes first, then groups that only hold entries of it
             val exact = fit.filter { VaultRepository.slotKey(it.name) == key }
-            val pool = if (exact.isNotEmpty()) exact else fit
+            var pool = if (exact.isNotEmpty()) exact else fit
+            // "Email/Mobile" next to a country-code box is a phone box: tick the phone data before the e-mail data
+            if (exact.isEmpty() && key == "emailmobile" && "countrycode" in neededPools(steps)) {
+                pool = pool.filter { matches(it, "phone") }.ifEmpty { pool }
+            }
             if (pool.any { it.name in chosen }) continue   // an earlier pool's group already serves this pool too
             val fresh = pool.filter { it.name !in chosen && it.unusedCount > 0 }
             chosen.add((fresh.lastOrNull() ?: pool.last()).name)

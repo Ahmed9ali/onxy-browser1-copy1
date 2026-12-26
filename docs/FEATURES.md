@@ -168,3 +168,13 @@ Single source of truth for Onyx Browser capabilities and status.
 - Switches, tick boxes, radios and pressed / not pressed buttons are never treated as drop-downs; tree menus record every tap.
 - **Not replayed as such:** double click, right click, click-and-hold (replayed as one tap), drag and drop, drawing, text selection, hover menus.
 - `tools/automation-tests/fixtures/practicelab.html` is the practice page these are tested on.
+
+### Round 13 notes
+- A 2nd / 3rd / 4th box of any type with no dataset of its own ("phone3", "phone4") takes the next value of the plain dataset, one per box; it is no longer reported as missing.
+- An Email/Mobile box is served by e-mail or phone data. Beside a country-code box the phone data is ticked first.
+- A verification-code step with nothing to type asks for the code instead of being skipped.
+- A code box with no id or name is found again by its caption when the page changes above it (a captcha appearing after "Send code").
+- A drop-down counts as picked when the control shows one part of the row ("High Priority" of "High Priority priority-high").
+- A search-type drop-down is cleared before a pick, and a filter that finds nothing for the whole value is retried with its first words. The replay never types into another control's search box.
+- A recorded field is named by the page's own words ("Parent name"); example values, masks and raw ids fall back to the type name.
+- The address bar offers the copied item only when the latest copy is a link. On Android 12+ this uses the system's own classification (the text is not read); a copy the system has not classified is not offered.

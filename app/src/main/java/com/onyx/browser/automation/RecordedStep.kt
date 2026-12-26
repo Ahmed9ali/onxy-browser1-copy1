@@ -163,6 +163,31 @@ object FieldTypeMapper {
         return canonical.replaceFirstChar { it.uppercase() }
     }
 
+    private val LEADING_VERB = Regex("^(please\\s+)?(enter|type|input|select|choose|pick|add|provide|fill( in)?)(\\s+(your|a|an|the))?\\s+", RegexOption.IGNORE_CASE)
+    private val TRAILING_NOTE = Regex("\\s*\\((optional|required)\\)\\s*$", RegexOption.IGNORE_CASE)
+    private val MASK = Regex("(dd|mm|yyyy|yy)\\s*[/.\\-]|x{3,}|#{3,}|_{2,}|•{3,}", RegexOption.IGNORE_CASE)
+
+    /** The page's own words for a box, when they read as a name ("Parent name"), else null (an example value, a mask, a raw id). */
+    fun pageName(label: String): String? {
+        var n = label.replace(Regex("\\s+"), " ").trim().trimEnd('*', ':', ' ')
+        n = TRAILING_NOTE.replace(n, "").trimEnd('*', ':', ' ')
+        n = LEADING_VERB.replace(n, "")
+        val letters = n.count { it.isLetter() }
+        val rawId = !n.contains(' ') && (n.contains('_') || n.contains('[') || n.contains('-') && n == n.lowercase() || Regex("^[a-z]+[A-Z]").containsMatchIn(n))
+        val usable = letters >= 2 && letters >= n.count { it.isDigit() } && !rawId && !n.contains('@') && !MASK.containsMatchIn(n) &&
+            !n.startsWith("e.g", true) && !n.equals("Element", true) && !n.equals("Unknown field", true) && !n.endsWith(" Input")
+        if (!usable) return null
+        n = n.replaceFirstChar { it.uppercase() }
+        return if (n.length > 30) n.take(29).trimEnd() + "…" else n
+    }
+
+    /** Name of a recorded field: what the page calls it, else what its data type is called. */
+    fun stepName(canonical: String, pageLabel: String): String {
+        val base = canonical.trimEnd { it.isDigit() }
+        if (base == "otp" || base == "termscheckbox" || base == "checkbox" || base == "choice") return fieldRowLabel(canonical, pageLabel)
+        return pageName(pageLabel) ?: fieldRowLabel(canonical, pageLabel)
+    }
+
     fun fieldRowLabel(canonical: String, fallback: String): String = when {
         canonical == "termscheckbox" -> "Terms Checkbox"
         canonical == "otp" -> "Verification Code"

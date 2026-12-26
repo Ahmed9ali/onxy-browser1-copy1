@@ -962,3 +962,51 @@ test("R12 lab: masked phone with its own dial code, and a card expiry that is no
 });
 
 run(T, process.argv[2]);
+
+// ---- R13 ----
+test("R13 mrd: a one-row searchable country list, the control shows only the dial code", async ({ open }) => {
+  const p = await open("mrdsolo.html", { exec: true });
+  const q = { id: "", css: ".country-selector", fieldType: "choice", wanted: "South Africa", tag: "div" };
+  let r = await p.exec("fill", q);
+  // as in the app: the list did not open from a scripted click on the wrapper, so it gets a real tap
+  if (r.stage === "open") { await p.tap(".country-button"); await p.wait(500); r = await p.exec("fill", Object.assign({ skipOpen: true }, q)); }
+  need(r.ok, JSON.stringify(r));
+  await p.wait(500);
+  const sh = await p.exec("shown", q); need(!sh.found || sh.match, "shown " + JSON.stringify(sh));
+  await p.close();
+});
+test("R13 qaplayground: the picked row carries a code badge, the control shows only the name", async ({ open }) => {
+  const p = await open("qacombo.html", { exec: true });
+  const q = { id: "prio", css: "#prio", fieldType: "choice", wanted: "High Priority priority-high", tag: "button" };
+  const r = await p.exec("fill", q); need(r.ok, JSON.stringify(r));
+  await p.wait(300);
+  const sh = await p.exec("shown", q); need(sh.match, "shown " + JSON.stringify(sh));
+  // even when the app tries again with the list closed, nothing is typed into the city box of the next section
+  await p.exec("pick", q);
+  need(await p.page.evaluate(() => document.getElementById("city").value === ""), "typed into another control: " + await p.page.evaluate(() => document.getElementById("city").value));
+  await p.close();
+});
+test("R13 qaplayground: the city box holding other text is cleared, and the badge of the row is not typed", async ({ open }) => {
+  for (const [stale, wanted] of [["", "Delhi DL"], ["High Priority priority-high", "Delhi DL"]]) {
+    const p = await open("qacombo.html", { exec: true });
+    await p.page.evaluate(v => { document.getElementById("city").value = v; }, stale);
+    const q = { id: "city", css: "#city", fieldType: "choice", wanted, tag: "input" };
+    const r = await p.exec("fill", q); need(r.ok, stale + ": " + JSON.stringify(r));
+    await p.wait(300);
+    need(await p.page.evaluate(() => document.getElementById("cout").textContent === "City selected: Delhi"), stale + ": " + await p.page.evaluate(() => document.getElementById("cout").textContent));
+    const sh = await p.exec("shown", q); need(!sh.found || sh.match, "shown " + JSON.stringify(sh));
+    await p.close();
+  }
+});
+test("R13 fydeos: a code box with no name is found after a captcha box pushed it down", async ({ open, sim }) => {
+  let p = await open("otpshift.html");
+  await p.tap("#codeblock input"); await p.wait(900);
+  const st = sim.steps[0];
+  need(st && st.type.toLowerCase() === "otp" && /verification code/i.test(st.label), JSON.stringify(st));
+  await p.close();
+  p = await open("otpshift.html?shift", { exec: true });
+  const r = await p.exec("fill", { id: "", css: st.css, fieldType: "otp", wanted: "63464", tag: "input", hints: ["Verification Code", "otp"] });
+  need(r.ok, JSON.stringify(r) + " css=" + st.css);
+  need(await p.page.evaluate(() => [...document.querySelectorAll("input")].map(i => i.value).join("|")) === "|63464||", "wrong box");
+  await p.close();
+});

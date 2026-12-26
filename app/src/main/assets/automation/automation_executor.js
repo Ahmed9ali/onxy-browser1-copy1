@@ -322,8 +322,36 @@
     return out;
   }
   // v46: replay log lines (adb logcat | grep WebConsole)
-  function wlog() { try { console.log("WebConsole: [run] (v50) " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
+  function wlog() { try { console.log("WebConsole: [run] (v51) " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
+  // the words that belong to one box: what stands before it, while the block around it holds no other field
+  function boxWords(el) {
+    var out = [el.name, el.id, el.getAttribute("placeholder"), el.getAttribute("aria-label")];
+    try { if (el.labels && el.labels[0]) out.push(el.labels[0].textContent); } catch (_) {}
+    for (var q = el, d = 0; q && d < 4 && q !== el.ownerDocument.body; d++, q = q.parentElement) {
+      if (q !== el && q.querySelectorAll("input:not([type=hidden]),textarea,select").length > 1) break;
+      var pv = q.previousElementSibling;
+      if (pv && !pv.querySelector("input,textarea,select")) { var t = String(pv.textContent || "").trim(); if (t && t.length <= 60) { out.push(t); break; } }
+    }
+    return out.filter(Boolean).join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-]+/g, " ").toLowerCase();
+  }
+  function codeBox(el) {
+    if (!el || lower(el.tagName) !== "input" || /^(hidden|checkbox|radio|submit|button|email|password|search)$/.test(lower(el.type))) return false;
+    if (el.getAttribute("autocomplete") === "one-time-code" || (el.getAttribute("maxlength") === "1" && otpGroupOf(el).length >= 4)) return true;
+    var w = boxWords(el);
+    return /verification|verify|\botp\b|one ?time|(sms|e ?mail|security|auth\w*|confirmation) code|\bpin\b|enter (the )?code|^ *code\b/.test(w) &&
+      !/zip|postal|post code|promo|coupon|referr|invit|country|area code|dial/.test(w);
+  }
+  // A code step: the page often changes above the box between recording and replay (a captcha appears after "Send code"), which moves
+  // a positional selector. What the selectors give is used when it is a code box; else the page's code box.
   function findElement(p) {
+    var el = findBySelectors(p);
+    if (p.fieldType !== "otp" || (el && codeBox(el))) return el;
+    var boxes = deepAll("input").filter(function (x) { return visible(x) && codeBox(x); });
+    if (!boxes.length) return el;
+    wlog("code box found by its caption (the recorded place holds " + (el ? "another field" : "nothing") + ")");
+    return pickByOrder(boxes, p);
+  }
+  function findBySelectors(p) {
     var inShadow = String(p.css || "").indexOf(" >>> ") >= 0;
     var tries = [
       function () { return p.id && !inShadow ? document.getElementById(p.id) : null; },
@@ -941,6 +969,11 @@
     return c;
   }
 
+  // both sit in one small block of the page (not merely on the same page)
+  function nearEach(a, b) {
+    for (var q = a, d = 0; q && d < 4 && q !== a.ownerDocument.body; d++, q = q.parentNode || q.host) if (within(q, b)) return true;
+    return false;
+  }
   async function findInOpenList(p, trigger, scanOnly) {
     // a trigger that is only a small button hides its own children; one that wraps the whole widget (input + dropdown) must not hide the rows
     var trigSmall = !!trigger && text(trigger).length <= 24;
@@ -1024,6 +1057,9 @@
       if (/e-?mail|phone|mobile|\bnumber\b|password|\bname\b/.test(hay) && !/search|find|filter/.test(hay)) return false;
       if (x.value && !/search|find|filter/.test(hay)) return false;
       if (g.__ddgRoot && !within(g.__ddgRoot, x) && !/search|find|filter/.test(hay)) return false;
+      // no open list was found: only the control's own search box, never the one of another widget on the page
+      var anchor = trigger || g.__ddgBoxAnchor;
+      if (anchor && (!g.__ddgRoot || !within(g.__ddgRoot, x)) && (x.getAttribute("aria-expanded") === "false" || !nearEach(anchor, x))) return false;
       return /search|country|find|filter|code/.test(hay);
     });
     if (boxes.length) {
@@ -1157,7 +1193,9 @@
   async function pick(p) {
     var wanted = String(p.wanted || "");
     if (!wanted) return J({ ok: false, err: "no data value available for this field: " + p.fieldType });
-    var found = await findInOpenList(p, null);
+    var anchor = null; try { anchor = p.css ? queryChain(p.css) : null; } catch (_) {}
+    g.__ddgBoxAnchor = anchor;
+    var found = null; try { found = await findInOpenList(p, null); } finally { g.__ddgBoxAnchor = null; }
     if (!found) {
       var sw0 = g.__ddgNeedSwipe && listSwipe(g.__ddgNeedSwipe, p);
       if (sw0) return J({ ok: false, stage: "scroll", swipe: sw0, err: "the list needs a drag" });
@@ -1425,10 +1463,10 @@
     return null;
   }
   // type `name` in the list's search box and wait for its row (a list searched on the server answers late)
-  async function searchFor(DD, info, trigger, name) {
+  async function searchFor(DD, info, trigger, name, want) {
     await typeSearch(info.search, name);
     for (var n = 0; n < 8; n++) {
-      var row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, name) || panelRow(DD, info.search, name);
+      var row = DD.findRow({ rows: DD.rowsOf(info.root, trigger) }, want || name) || panelRow(DD, info.search, want || name);
       if (row) return row;
       await sleep(250);
     }
@@ -1472,8 +1510,17 @@
     return codes.length && codes.every(function (c) { return c === codes[0]; }) ? codes[0] : "";
   }
   // what a picked country looks like once it is in the control: many show only its dial code ("+27" for "South Africa")
-  function notePick(p, code) {
-    g.__ddgPicked = code ? { wanted: String(p.wanted), css: String(p.css || ""), code: code } : null;
+  // the separate pieces of text on a picked row ("High Priority" + "priority-high", "Delhi" + "DL"): the control often shows only one
+  function rowParts(row) {
+    var out = [];
+    try {
+      var w = row.ownerDocument.createTreeWalker(row, 4, null), n, i = 0;
+      while ((n = w.nextNode()) && i++ < 40) { var t = canon(n.nodeValue).replace(/\s+/g, " ").trim(); if (t.length > 1) out.push(t); }
+    } catch (_) {}
+    return out.length <= 6 ? out : [];
+  }
+  function notePick(p, code, row) {
+    g.__ddgPicked = { wanted: String(p.wanted), css: String(p.css || ""), code: code || "", parts: row ? rowParts(row) : [] };
     wlog("picked", p.wanted, "code=" + (code || "-"));
   }
   async function ddPick(trigger, p, wanted, opened, startHref) {
@@ -1489,12 +1536,16 @@
       // on a page whose language is not the data's, its own name is searched first
       var terms = locs.concat([wanted]);
       for (var li = 0; li < terms.length && !row; li++) row = await searchFor(DD, info, trigger, terms[li]);
+      // "Delhi DL" is the row's name plus its badge: a filter finds nothing for both, so shorter beginnings are typed
+      var words = wanted.trim().split(/\s+/);
+      for (var wn = words.length - 1; wn >= 1 && !row; wn--) row = await searchFor(DD, info, trigger, words.slice(0, wn).join(" "), wanted);
+      if (!row && info.search.value) await typeSearch(info.search, "");
     }
     if (!row) return null;
     var before = DD.valueOf(trigger);
     // read before the click: the list may be gone afterwards. A list that writes only one code at all has only that one to give
     var rowCode = rowDialCode(DD, row) || onlyDialCode(DD.rowText(info.root));
-    notePick(p, rowCode);
+    notePick(p, rowCode, row);
     var res = await clickOption(row, trigger, p);
     if (res && res.ok && res.ticked) return res;   // the row itself shows the tick; the control only changes after "Set" / closing
     if (res && res.ok) {
@@ -1559,6 +1610,10 @@
     var opened = !!p.skipOpen, startHref = location.href;
     if (!p.skipOpen) {
       var sigBefore = pointSig();
+      // a search box that is its own dropdown and already holds other text would list nothing for the wanted value
+      if (lower(trigger.tagName) === "input" && !trigger.readOnly && searchLike(trigger) && trigger.value && canon(trigger.value) !== canon(wanted)) {
+        await typeSearch(trigger, "");
+      }
       if (!synthClick(trigger)) return { ok: false, err: "custom select trigger could not be clicked" };
       await sleep(450);
       opened = pointSig() !== sigBefore;   // the screen changed: the list is open, so no real tap on the trigger is needed
@@ -1577,7 +1632,8 @@
       }
       return { ok: false, err: "opened custom selector but no matching option found: " + wanted + " [seen: " + (g.__ddgSeen || "nothing") + "] [screen: " + (g.__ddgCenter || "?") + "]" };
     }
-    notePick(p, onlyDialCode(text(found)));
+    var foundCode = ""; try { foundCode = g.__ddgDD ? rowDialCode(g.__ddgDD, found) : onlyDialCode(text(found)); } catch (_) {}
+    notePick(p, foundCode, rowOf(found) || found);
     return await clickOption(found, trigger, p);
   }
 
@@ -3259,6 +3315,7 @@
       var stn = lower(se.tagName), sty = lower(se.type || "");
       if ((stn === "input" && (sty === "radio" || sty === "checkbox")) || se.getAttribute("role") === "radio") return J({ ok: true, found: false });
       var shown = stn === "select" ? Array.prototype.map.call(se.selectedOptions || [], function (o) { return o.text; }).join(" ") : (String(se.value || "") || text(se) || "");
+      var own = canon(shown).replace(/\s+/g, " ").trim();
       try {
         // a colour / slider / time box shows its own value; the words around it ("range") are not it
         for (var sq = /^(range|color|time)$/.test(sty) ? null : se.parentElement, sd = 0; sq && sd < 3; sd++, sq = sq.parentElement) {
@@ -3271,7 +3328,8 @@
       var sm = false; try { sm = valueMatches(shown, params, true); } catch (_) {}
       var pc = g.__ddgPicked;
       if (!sm && pc && pc.wanted === String(params.wanted) && pc.css === String(params.css || ""))
-        sm = (shown.match(/\+\s?\d{1,4}(?!\d)/g) || []).some(function (c) { return c.replace(/\s/g, "") === pc.code; });
+        sm = (!!pc.code && (shown.match(/\+\s?\d{1,4}(?!\d)/g) || []).some(function (c) { return c.replace(/\s/g, "") === pc.code; })) ||
+          (!!own && pc.parts.indexOf(own) >= 0);
       return J({ ok: true, found: true, text: shown, match: sm });
     }
     // v49: the markup the replay is looking at, for the log (what a failed pick really faced)

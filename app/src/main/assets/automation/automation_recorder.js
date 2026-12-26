@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v50";
+  const VERSION = "v51";
   const DEBUG = true;
 
   function log() {
@@ -454,6 +454,19 @@
       return c.textContent || "";
     } catch (_) { return ""; }
   }
+  // a box with no label, name or placeholder: the caption written just before it ("Email verification code")
+  function captionNear(el) {
+    try {
+      for (let q = el, d = 0; q && d < 4 && q !== document.body; d++, q = q.parentElement) {
+        if (q !== el && q.querySelectorAll("input:not([type=hidden]),select,textarea").length > 1) break;
+        const pv = q.previousElementSibling;
+        if (!pv || pv.querySelector("input,select,textarea,button")) continue;
+        const t = String(pv.innerText || pv.textContent || "").replace(/\s+/g, " ").replace(/[\s*:]+$/, "").trim();
+        if (t.length >= 2 && t.length <= 40) return t;
+      }
+    } catch (_) {}
+    return "";
+  }
   function getLabel(el) {
     if (!el) return "";
     let label = "";
@@ -481,6 +494,7 @@
         const img = el.querySelector("img[alt]");
         if (img) label = img.getAttribute("alt");
       }
+      if (!label && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && CLICK_INPUT_TYPES.indexOf(type) === -1) label = captionNear(el);
     }
     return (label || "").replace(/\s+/g, " ").trim().slice(0, 100);
   }

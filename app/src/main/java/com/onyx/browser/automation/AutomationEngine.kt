@@ -1235,7 +1235,11 @@ object AutomationEngine {
                         val mirrored = if (step.customValue.isBlank()) CONFIRM_OF[stBase]?.let { src ->
                             filledByBase[src]?.let { l -> l.getOrNull(stOrd - 1) ?: l.lastOrNull() }
                         } else null
-                        val asksCode = VaultRepository.splitOrdinal(step.fieldType).first == "otp" && step.customValue == ASK_ME
+                        // a code step asks the person when it was recorded so, and also when no data holds a code for it (a step whose
+                        // type was changed to "OTP" by hand, or an older script): a run must not skip the box in silence
+                        val isCode = VaultRepository.splitOrdinal(step.fieldType).first == "otp"
+                        val asksCode = isCode && (step.customValue == ASK_ME ||
+                            (step.customValue.isBlank() && resolveFieldValue(step, activeProfile, defaultProfile, slotOf[stepIdx]).isBlank()))
                         val valToFill = if (asksCode) {
                             updateStatus("Waiting for the verification code...")
                             Log.d(TAG, "field step ${stepIdx + 1}: asking the person for the verification code")
@@ -2129,8 +2133,8 @@ object AutomationEngine {
                 }
                 val ord = sameBefore + 1
                 val canon = if (ord in 2..9) t + ord else t
-                var lbl = FieldTypeMapper.fieldRowLabel(t, "")
-                if (ord in 2..9) lbl = if (lbl.endsWith(" Input")) lbl.removeSuffix(" Input") + " $ord Input" else "$lbl $ord"
+                var lbl = FieldTypeMapper.stepName(t, target.displayLabel)   // a name the page gave stays when only the type changes
+                if (ord in 2..9 && lbl != FieldTypeMapper.pageName(target.displayLabel)) lbl = if (lbl.endsWith(" Input")) lbl.removeSuffix(" Input") + " $ord Input" else "$lbl $ord"
                 hudRecordedSteps = hudRecordedSteps.map {
                     if (it.id == target.id) it.copy(kind = StepKind.Field, fieldType = canon, displayLabel = sanitizeString(lbl, 100), buttonLabel = "", verified = true) else it
                 }
@@ -2251,20 +2255,22 @@ object AutomationEngine {
             val tickName = if (stepKind == StepKind.Field && obj.has("ticked") &&
                 VaultRepository.splitOrdinal(plainType.lowercase()).first.endsWith("checkbox")
             ) tickStepName(obj.optBoolean("ticked", true), obj.optString("displayLabel", "")) else ""
+            val pageLabel = obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim()
             var rawLabel = when {
                 tickName.isNotBlank() -> tickName
                 stepKind == StepKind.ClickNext -> obj.optString("buttonLabel", "Next button")
-                plainType == "website" -> "Website Input"
-                plainType == "company" -> "Company Input"
-                plainType == "checkbox" -> FieldTypeMapper.fieldRowLabel("checkbox", obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
+                plainType == "checkbox" -> FieldTypeMapper.fieldRowLabel("checkbox", pageLabel)
                 plainType == "choice" -> "Choose " + choiceLabel(obj, chosenNow)
                 // any other date ("Start date", "Check-in", "Target comparison date") is named by the page's own words, not "Date Of Birth"
-                otherDate && obj.optString("displayLabel", "").isNotBlank() ->
-                    obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim().take(40) + " Input"
-                else -> FieldTypeMapper.fieldRowLabel(plainType, obj.optString("displayLabel", "").replace(Regex("[\\s*:]+$"), "").trim())
+                otherDate && pageLabel.isNotBlank() -> pageLabel.take(40) + " Input"
+                // the step is named as the page (and the "Recorded" message) names the box: "Parent name", not "Full Name Input"
+                else -> FieldTypeMapper.stepName(plainType, pageLabel)
             }
+            val fromPage = stepKind == StepKind.Field && rawLabel == FieldTypeMapper.pageName(pageLabel)
+            val nameTaken = fromPage && hudRecordedSteps.any { it.kind == StepKind.Field && (it.displayLabel == rawLabel || it.displayLabel.startsWith("$rawLabel ")) }
+            // a number tells same-named boxes apart (two "Phone" boxes); a page name of its own ("Work email") needs none
             if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" && tickName.isBlank() &&
-                !(otherDate && obj.optString("displayLabel", "").isNotBlank())) {
+                !(otherDate && pageLabel.isNotBlank()) && (!fromPage || nameTaken)) {
                 rawLabel = if (rawLabel.endsWith(" Input")) rawLabel.removeSuffix(" Input") + " $ordinal Input" else "$rawLabel $ordinal"
             }
             val displayLabel = sanitizeString(rawLabel, 100)
@@ -2444,7 +2450,7 @@ object AutomationEngine {
             return
         }
         learnFrom(hudRecordedSteps.firstOrNull { it.id == id }, canonicalType)
-        hudRecordedSteps = hudRecordedSteps.map { if (it.id == id) it.copy(fieldType = canonicalType, displayLabel = FieldTypeMapper.fieldRowLabel(canonicalType, it.displayLabel), verified = true) else it }
+        hudRecordedSteps = hudRecordedSteps.map { if (it.id == id) it.copy(fieldType = canonicalType, displayLabel = FieldTypeMapper.stepName(canonicalType, it.displayLabel), verified = true) else it }
     }
 
     /**
