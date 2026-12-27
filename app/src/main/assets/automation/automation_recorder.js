@@ -37,7 +37,7 @@
         /\/cdn-cgi\/(challenge-platform|cf-challenge)|\/splashui\/challenge|\/captcha\/(arkose|challenge)/.test(p0)) return;
   } catch (_) {}
   const g = globalThis;
-  const VERSION = "v51";
+  const VERSION = "v52";
   const DEBUG = true;
 
   function log() {
@@ -148,6 +148,7 @@
   const FORGOTTEN = new Set();     // fids of steps the person deleted in the HUD: their field / dropdown can be recorded again
   const OTPFID = new WeakMap();    // code-box group -> fid (every box of one code is ONE step)
   let SESSION = null;              // the one open dropdown session
+  let SESSION_FID = "";            // the step it belongs to
   let RECENT = null;               // the last control whose tap opened no list we could see
   const GENERIC_TYPE = /^(|text|unknown|clickonly|choice)$/;
   function sendUpdate(meta, op, extra) {
@@ -166,8 +167,9 @@
     // ... and so is any list opened by the control attached to the phone box: it chooses the calling code
     let beside = false;
     let openerOk = true;
-    try { const ot = String(meta.openerText || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim(); openerOk = !ot || ot.length <= 6 || dialOnly(ot); if (meta.el && meta.el.matches && meta.el.matches("button[type=submit],input[type=submit]")) openerOk = false; } catch (_) {}
-    try { beside = !!(openerOk && meta.el && (!info.type || info.type === "country") && !isTextField(meta.el) && besidePhoneBox(DD.controlOf(meta.el) || meta.el) && !/\b(country|region)\b/i.test(String(meta.displayLabel || meta.ariaLabel || ""))); } catch (_) {}
+    try { const ot = String(meta.openerText || "").replace(/[\uD83C][\uDDE6-\uDDFF]/g, "").replace(/\s+/g, " ").trim(); openerOk = !ot || ot.length <= 6 || dialOnly(ot); if (ot && DD.COUNTRY_NAMES.has(DD.norm(ot))) openerOk = false;   // "Italy" is short, but it is a country, not a dial code
+      if (meta.el && meta.el.matches && meta.el.matches("button[type=submit],input[type=submit]")) openerOk = false; } catch (_) {}
+    try { beside = !!(openerOk && meta.el && (!info.type || info.type === "country") && !isTextField(meta.el) && besidePhoneBox(DD.controlOf(meta.el) || meta.el) && !/\b(country|countries|region)\b/i.test(splitWords(String(meta.displayLabel || meta.ariaLabel || "")))); } catch (_) {}
     const type = ((meta.openerText && dialOnly(meta.openerText)) || beside) ? "countryCode" : info.type;
     if (!type || type === meta.type) return;
     log("popup content says " + type + " (the control was " + (meta.type || "generic") + ")");
@@ -223,6 +225,13 @@
       sendUpdate(meta, "choice", { makeChoice: true, chosen: t });
     } catch (_) {}
   }
+  // the step was deleted in the HUD: its list session must not live on, or the next pick only "updates" a step that is gone
+  function forgetSession(fid) {
+    try {
+      if (RECENT && RECENT.meta && RECENT.meta.fid === fid) RECENT = null;
+      if (SESSION && SESSION_FID === fid) SESSION.end("step deleted");
+    } catch (_) {}
+  }
   function startSession(el, meta, opts) {
     if (meta && /^(country|countrycode|currency|state|city)/i.test(String(meta.type || meta.fieldType || ""))) markPickerTap();
     if (SESSION) SESSION.end("another control tapped");
@@ -247,6 +256,7 @@
       },
     });
     SESSION = sess;
+    SESSION_FID = meta.fid;
     if (IS_TOP && !opts.page && !opts.info) sendSession("open", meta);
   }
   // the list is a page of its own (nerdwallet): the app remembers the control that was tapped, this fresh page continues the session
@@ -467,6 +477,15 @@
     } catch (_) {}
     return "";
   }
+  // the first option of a <select> when it is a prompt and not a value ("Platform", "Expertise", "Select currency")
+  function placeholderOption(sel) {
+    try {
+      const o = sel.options && sel.options[0];
+      if (!o || (o.value !== "" && !o.disabled)) return "";
+      const t = String(o.text || "").replace(/\s+/g, " ").replace(/^[\s\-\u2013\u2014*]+|[\s\-\u2013\u2014*.:\u2026]+$/g, "").replace(/^(please\s+)?(select|choose|pick)(\s+(a|an|the|your|one))?\b\s*/i, "").trim();
+      return t.length >= 3 && t.length <= 40 && !/^(option|item|none|here|value)$/i.test(t) ? t : "";
+    } catch (_) { return ""; }
+  }
   function getLabel(el) {
     if (!el) return "";
     let label = "";
@@ -477,7 +496,7 @@
     if (el.tagName === "SELECT") {
       // v24: never use the option list as a label (it is every option's text).
       let l = el.labels && el.labels.length ? captionOf(el.labels[0]) : "";
-      l = l || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("name") || el.id || "";
+      l = l || el.getAttribute("aria-label") || el.getAttribute("title") || placeholderOption(el) || el.getAttribute("name") || el.id || "";
       return l.replace(/\s+/g, " ").trim().slice(0, 100);
     }
     if (el.labels && el.labels.length) {
@@ -934,7 +953,7 @@
     // v21: a control whose OWN text says country/nation is a country selector.
     // This MUST run before the generic "state|province|region" rule: the label
     // "Country/Region" contains the word "region" and used to be classified as "state".
-    if (/\b(country|nation)\b/.test(own) && !/\b(code|prefix)\b/.test(own) &&
+    if (/\b(country|countries|nation)\b/.test(own) && !/\b(code|prefix)\b/.test(own) &&
         !/\b(date\s*of\s*birth|birth\s*date|birthday|dob)\b/.test(own)) return "country";
 
     const optionText = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
@@ -2237,7 +2256,7 @@
           if (d.ok) { if (!/^pending/.test(String(d.msg || ""))) toast("\u2713 Recorded " + (d.msg || "") + (label ? ": " + label : ""), "#10B981", p && p.el); }
           else if (!/^same dropdown/.test(String(d.msg || ""))) toast("\u2717 Not recorded: " + d.msg, "#DC2626", p && p.el);
         } else if (d.__ddgRec === "forget") {
-          if (d.fid) { FORGOTTEN.add(String(d.fid)); if (lastTarget) lastTarget = null; relayForget(d.fid); }
+          if (d.fid) { FORGOTTEN.add(String(d.fid)); if (lastTarget) lastTarget = null; forgetSession(String(d.fid)); relayForget(d.fid); }
         } else if (d.__ddgRec === "ctl") {
           if (d.cmd === "pause") { S.isPaused = true; restoreKeyboard(); }
           else if (d.cmd === "resume") S.isPaused = false;
@@ -2419,7 +2438,7 @@
     g.__automationRecorderPause = function () { S.isPaused = true; restoreKeyboard(); relayCtl("pause"); log("Recorder paused"); };
     g.__automationRecorderResume = function () { S.isPaused = false; relayCtl("resume"); log("Recorder resumed"); };
     g.__automationRecorderStop = stop;
-    g.__automationRecorderForget = function (fid) { try { FORGOTTEN.add(String(fid)); lastTarget = null; relayForget(fid); log("step deleted: its field can be recorded again (fid " + fid + ")"); } catch (_) {} };
+    g.__automationRecorderForget = function (fid) { try { FORGOTTEN.add(String(fid)); lastTarget = null; forgetSession(String(fid)); relayForget(fid); log("step deleted: its field can be recorded again (fid " + fid + ")"); } catch (_) {} };
     g.__automationRecorderDrain = function () {
       if (!S.outbox.length) return "";
       return JSON.stringify(S.outbox.splice(0, S.outbox.length));

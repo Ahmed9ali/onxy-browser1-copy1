@@ -758,6 +758,10 @@ const COUNTRY_NAMES = new Set("afghanistan,albania,algeria,andorra,angola,argent
       const base = this.base;
       const inf = list.find(function (x) { return !(base && base.has(x.root)) && (x.near || covers(x.root)); });
       if (!inf || (!gone && inf.root === this.info.root)) return false;
+      // a value was picked and what shows up now is one or two BUTTONS that were never rows of the list: the page is asking to confirm the
+      // pick ("Use BOTSWANA" / "Use BOSNIA"). That is not the list drawn again; its buttons are steps of their own
+      const isAction = function (row) { return !!(row.matches("a,button,[role=button]") || row.querySelector("a,button,[role=button]")); };
+      if (this.picks.length && !this.multi && inf.rows.length <= 3 && inf.rows.every(isAction) && this.info.count > inf.rows.length) return false;
       this.info = inf; this.log("the list was re-rendered by the page: still the same session (rows=" + inf.rows.length + ")");
       return true;
     } catch (_) { return false; }

@@ -1010,3 +1010,39 @@ test("R13 fydeos: a code box with no name is found after a captcha box pushed it
   need(await p.page.evaluate(() => [...document.querySelectorAll("input")].map(i => i.value).join("|")) === "|63464||", "wrong box");
   await p.close();
 });
+
+// ---- R14 ----
+test("R14 qaplayground: a city list that opens on focus only is opened and picked, nothing else is dragged", async ({ open }) => {
+  const p = await open("qafocus.html", { exec: true });
+  const q = { id: "city", css: "#city", fieldType: "choice", wanted: "Delhi DL", tag: "input" };
+  let r = await p.exec("fill", q);
+  need(r.ok, JSON.stringify(r));
+  await p.wait(300);
+  need(await p.page.evaluate(() => document.getElementById("cout").textContent === "City selected: Delhi"), await p.page.evaluate(() => document.getElementById("cout").textContent));
+  await p.close();
+});
+test("R14 dhl: the confirm button after a country pick is its own click step, the country step stays a country", async ({ open, sim }) => {
+  const p = await open("dhlconfirm.html");
+  await p.tap("#cc"); await p.wait(600); await p.tap("text=BOTSWANA"); await p.wait(900);
+  await p.tap("#use"); await p.wait(900); await p.tap("#fn"); await p.wait(900);
+  need(JSON.stringify(sim.steps.map(s => s.kind)) === '["Field","ClickNext","Field"]' && /^country$/i.test(sim.steps[0].type) && /Use BOTSWANA/.test(sim.steps[1].label), JSON.stringify(sim.steps.map(s => [s.kind, s.type, s.label, s.value])));
+  await p.close();
+});
+test("R14 swissquote: a list of countries beside the phone box is Country (not Country Code); a select is named by its prompt", async ({ open, sim }) => {
+  const p = await open("ddlcountries.html");
+  await p.tap("#ddlCountries"); await p.page.selectOption("#ddlCountries", "at"); await p.wait(700);
+  await p.tap("#ddlPlatform"); await p.page.selectOption("#ddlPlatform", "1"); await p.wait(700);
+  const s = sim.steps;
+  need(s.length === 2 && s[0].type === "country" && s[1].type === "choice" && s[1].label === "Platform", JSON.stringify(s.map(x => [x.type, x.label, x.value])));
+  await p.close();
+});
+test("R14 letcode: a deleted select step can be recorded again by picking again", async ({ open, sim }) => {
+  const p = await open("select10.html");
+  await p.tap("#c"); await p.page.selectOption("#c", "Country3"); await p.wait(600);
+  const fid = sim.steps[0].fid; sim.steps = [];
+  await p.page.evaluate(f => window.__automationRecorderForget(f), fid);
+  await p.page.evaluate(() => document.getElementById("c").blur());
+  await p.tap("#c"); await p.page.selectOption("#c", "Country5"); await p.wait(700);
+  need(sim.steps.length === 1 && sim.steps[0].value === "Country5", JSON.stringify(sim.steps) + " " + sim.log.join(";"));
+  await p.close();
+});

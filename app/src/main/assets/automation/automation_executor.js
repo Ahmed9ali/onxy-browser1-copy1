@@ -322,7 +322,7 @@
     return out;
   }
   // v46: replay log lines (adb logcat | grep WebConsole)
-  function wlog() { try { console.log("WebConsole: [run] (v51) " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
+  function wlog() { try { console.log("WebConsole: [run] (v52) " + Array.prototype.slice.call(arguments).join(" ")); } catch (_) {} }
   // the words that belong to one box: what stands before it, while the block around it holds no other field
   function boxWords(el) {
     var out = [el.name, el.id, el.getAttribute("placeholder"), el.getAttribute("aria-label")];
@@ -1609,15 +1609,22 @@
     if (valueMatches(before, p, false)) return { ok: true, via: "already set" };
     var opened = !!p.skipOpen, startHref = location.href;
     if (!p.skipOpen) {
+      // bring it into view FIRST: the page's own scroll must not be read below as "the list opened"
+      var isBox = lower(trigger.tagName) === "input";
+      try { trigger.scrollIntoView({ block: "center", inline: "nearest" }); await sleep(120); } catch (_) {}
       var sigBefore = pointSig();
       // a search box that is its own dropdown and already holds other text would list nothing for the wanted value
       if (lower(trigger.tagName) === "input" && !trigger.readOnly && searchLike(trigger) && trigger.value && canon(trigger.value) !== canon(wanted)) {
         await typeSearch(trigger, "");
       }
-      if (!synthClick(trigger)) return { ok: false, err: "custom select trigger could not be clicked" };
+      // a list that opens on FOCUS (searchable combo boxes): a scripted click gives no focus, a finger does
+      if (isBox) { try { if (trigger.ownerDocument.activeElement === trigger) trigger.blur(); trigger.focus({ preventScroll: true }); } catch (_) {} }
+      if (!synthClick(trigger, true)) return { ok: false, err: "custom select trigger could not be clicked" };
       await sleep(450);
       opened = pointSig() !== sigBefore;   // the screen changed: the list is open, so no real tap on the trigger is needed
       if (!opened) { await sleep(800); opened = pointSig() !== sigBefore; }   // a slow list: do not tap the trigger again and close it
+      // a box that itself says its list is closed is believed over the screen: it gets a real tap, and nothing else on the page is dragged
+      if (isBox && trigger.getAttribute("aria-expanded") === "false") opened = false;
     }
     // the shared dropdown model first (the same popup / row detection the recorder used); the scan below stays as the fallback
     try { var viaModel = await ddPick(trigger, p, wanted, opened, startHref); if (viaModel) return viaModel; } catch (_) {}

@@ -181,11 +181,12 @@ object FieldTypeMapper {
         return if (n.length > 30) n.take(29).trimEnd() + "…" else n
     }
 
-    /** Name of a recorded field: what the page calls it, else what its data type is called. */
+    /** Name of a recorded field: what its data type is called; what the page calls it only when no type was detected. */
     fun stepName(canonical: String, pageLabel: String): String {
         val base = canonical.trimEnd { it.isDigit() }
-        if (base == "otp" || base == "termscheckbox" || base == "checkbox" || base == "choice") return fieldRowLabel(canonical, pageLabel)
-        return pageName(pageLabel) ?: fieldRowLabel(canonical, pageLabel)
+        // "text" says only that it is a box: the page's words say more
+        if (base.isBlank() || base == "text") return pageName(pageLabel) ?: fieldRowLabel(canonical, pageLabel)
+        return fieldRowLabel(canonical, pageLabel)
     }
 
     fun fieldRowLabel(canonical: String, fallback: String): String = when {

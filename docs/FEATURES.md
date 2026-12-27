@@ -176,5 +176,12 @@ Single source of truth for Onyx Browser capabilities and status.
 - A code box with no id or name is found again by its caption when the page changes above it (a captcha appearing after "Send code").
 - A drop-down counts as picked when the control shows one part of the row ("High Priority" of "High Priority priority-high").
 - A search-type drop-down is cleared before a pick, and a filter that finds nothing for the whole value is retried with its first words. The replay never types into another control's search box.
-- A recorded field is named by the page's own words ("Parent name"); example values, masks and raw ids fall back to the type name.
+- (Changed in round 14: fields are named by their detected type again.)
 - The address bar offers the copied item only when the latest copy is a link. On Android 12+ this uses the system's own classification (the text is not read); a copy the system has not classified is not offered.
+
+### Round 14 notes
+- A recorded field is named by its detected type ("Phone Input"); the page's own words are used only when no type is detected.
+- A list of country names beside a phone box is Country, not Country Code. A drop-down with no label is named by its prompt option ("Platform").
+- A search box whose list opens on focus is focused before the pick, and nothing is dragged while the box says its list is closed.
+- A confirm popup after a pick ("Use BOTSWANA") is not the list redrawn: its button is a click step of its own, matched at replay by the value just picked.
+- Deleting a drop-down step ends its list session, so the next pick records it again.

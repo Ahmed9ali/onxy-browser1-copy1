@@ -2133,8 +2133,8 @@ object AutomationEngine {
                 }
                 val ord = sameBefore + 1
                 val canon = if (ord in 2..9) t + ord else t
-                var lbl = FieldTypeMapper.stepName(t, target.displayLabel)   // a name the page gave stays when only the type changes
-                if (ord in 2..9 && lbl != FieldTypeMapper.pageName(target.displayLabel)) lbl = if (lbl.endsWith(" Input")) lbl.removeSuffix(" Input") + " $ord Input" else "$lbl $ord"
+                var lbl = FieldTypeMapper.stepName(t, "")
+                if (ord in 2..9) lbl = if (lbl.endsWith(" Input")) lbl.removeSuffix(" Input") + " $ord Input" else "$lbl $ord"
                 hudRecordedSteps = hudRecordedSteps.map {
                     if (it.id == target.id) it.copy(kind = StepKind.Field, fieldType = canon, displayLabel = sanitizeString(lbl, 100), buttonLabel = "", verified = true) else it
                 }
@@ -2263,14 +2263,11 @@ object AutomationEngine {
                 plainType == "choice" -> "Choose " + choiceLabel(obj, chosenNow)
                 // any other date ("Start date", "Check-in", "Target comparison date") is named by the page's own words, not "Date Of Birth"
                 otherDate && pageLabel.isNotBlank() -> pageLabel.take(40) + " Input"
-                // the step is named as the page (and the "Recorded" message) names the box: "Parent name", not "Full Name Input"
+                // the step is named by what the box was DETECTED to be; the page's own words only when nothing was detected
                 else -> FieldTypeMapper.stepName(plainType, pageLabel)
             }
-            val fromPage = stepKind == StepKind.Field && rawLabel == FieldTypeMapper.pageName(pageLabel)
-            val nameTaken = fromPage && hudRecordedSteps.any { it.kind == StepKind.Field && (it.displayLabel == rawLabel || it.displayLabel.startsWith("$rawLabel ")) }
-            // a number tells same-named boxes apart (two "Phone" boxes); a page name of its own ("Work email") needs none
             if (ordinal in 2..9 && stepKind == StepKind.Field && plainType != "choice" && plainType != "checkbox" && tickName.isBlank() &&
-                !(otherDate && pageLabel.isNotBlank()) && (!fromPage || nameTaken)) {
+                !(otherDate && pageLabel.isNotBlank()) && !(plainType == "text" && FieldTypeMapper.pageName(pageLabel) != null)) {
                 rawLabel = if (rawLabel.endsWith(" Input")) rawLabel.removeSuffix(" Input") + " $ordinal Input" else "$rawLabel $ordinal"
             }
             val displayLabel = sanitizeString(rawLabel, 100)
@@ -2349,6 +2346,7 @@ object AutomationEngine {
     /** "Expertise Beginner Intermediate Expert" (a drop-down's whole text) -> "Expertise". */
     private fun choiceLabel(obj: JSONObject, chosen: String, full: Boolean = false): String {
         var l = obj.optString("displayLabel", "").replace(Regex("([a-z])([A-Z])"), "$1 $2").replace(Regex("[_-]+"), " ").trim()
+        l = l.replace(Regex("^(ddl|drp|cmb|sel|lst|txt|chk)\\s+", RegexOption.IGNORE_CASE), "").replaceFirstChar { it.uppercase() }
         if (chosen.isNotBlank()) {
             val idx = l.indexOf(chosen, ignoreCase = true)
             if (idx > 1) l = l.substring(0, idx).trim()
@@ -2450,7 +2448,7 @@ object AutomationEngine {
             return
         }
         learnFrom(hudRecordedSteps.firstOrNull { it.id == id }, canonicalType)
-        hudRecordedSteps = hudRecordedSteps.map { if (it.id == id) it.copy(fieldType = canonicalType, displayLabel = FieldTypeMapper.stepName(canonicalType, it.displayLabel), verified = true) else it }
+        hudRecordedSteps = hudRecordedSteps.map { if (it.id == id) it.copy(fieldType = canonicalType, displayLabel = FieldTypeMapper.fieldRowLabel(canonicalType, it.displayLabel), verified = true) else it }
     }
 
     /**
