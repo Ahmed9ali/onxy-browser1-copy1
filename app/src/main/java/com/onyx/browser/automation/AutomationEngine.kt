@@ -85,7 +85,7 @@ object AutomationEngine {
     private const val HUD_VIEW_TAG = "ddg_automation_hud_overlay"
     private const val ASYNC_BRIDGE_NAME = "AutomationAsync"
     private const val MAX_WAIT_MS = 300_000L
-    private const val PAGE_READY_TIMEOUT_MS = 20_000L
+    private const val PAGE_READY_TIMEOUT_MS = 45_000L   // only a page that is really not ready waits this long
     private const val PAGE_READY_POST_MS = 1_000L
 
     private val DYNAMIC_FIELDS = setOf("email", "emailmobile", "confirmemail", "phone", "confirmphone", "username", "otp", "country", "countrycode", "dob", "dobyear", "dobmonth", "dobday",
@@ -674,6 +674,7 @@ object AutomationEngine {
         }
         // No date of birth in My Data and no default chosen: one adult date for the whole run (day / month / year boxes agree)
         if (VaultRepository.splitOrdinal(looksLike).first.startsWith("dob")) return runDob(VaultRepository.splitOrdinal(looksLike).second)
+        if (VaultRepository.splitOrdinal(looksLike).first == "time") return "%02d:%02d".format(java.util.Locale.US, Random.nextInt(9, 19), Random.nextInt(0, 12) * 5)
         return ""
     }
 
@@ -1747,8 +1748,8 @@ object AutomationEngine {
         // requests still in flight (data for a list, hydration): counted from the first probe on
         "if(!w.__ddgNet){w.__ddgNet={n:0,t:now};try{var _f=w.fetch;if(_f)w.fetch=function(){var o=w.__ddgNet;o.n++;o.t=Date.now();var pr=_f.apply(this,arguments);try{pr.then(function(){o.n=Math.max(0,o.n-1);o.t=Date.now();},function(){o.n=Math.max(0,o.n-1);o.t=Date.now();});}catch(e){o.n=Math.max(0,o.n-1);}return pr;};" +
             "var _x=w.XMLHttpRequest&&w.XMLHttpRequest.prototype.send;if(_x)w.XMLHttpRequest.prototype.send=function(){var o=w.__ddgNet;o.n++;o.t=Date.now();this.addEventListener('loadend',function(){o.n=Math.max(0,o.n-1);o.t=Date.now();});return _x.apply(this,arguments);};}catch(e){}}" +
-        "var busy=false;" +
-        (if (checkBusy) "try{var _o=w.__ddgNet;if(_o&&_o.n>0&&(now-_o.t)<6000)busy=true;}catch(e){}try{var q=document.querySelectorAll('[aria-busy=\"true\"],[role=progressbar],[class*=spinner i],[class*=loader i],[class*=loading i],[class*=skeleton i]');" +
+        "var busy=false,netBusy=false;" +
+        (if (checkBusy) "try{var _o=w.__ddgNet;if(_o&&_o.n>0&&(now-_o.t)<6000){busy=true;netBusy=true;}}catch(e){}try{var q=document.querySelectorAll('[aria-busy=\"true\"],[role=progressbar],[class*=spinner i],[class*=loader i],[class*=loading i],[class*=skeleton i]');" +
             "for(var i=0;i<30&&i<q.length&&!busy;i++){var r=q[i].getBoundingClientRect(),cs=getComputedStyle(q[i]);" +
             "if(r.width>24&&r.height>24&&cs.visibility!=='hidden'&&cs.display!=='none'&&cs.opacity!=='0'&&q[i].offsetParent!==null){busy=true;break;}}}catch(e){}" else "") +
         // a blank / not-yet-rendered page (SPA still booting) is NOT ready: wait for real content
@@ -1756,7 +1757,8 @@ object AutomationEngine {
         "if(!content)return 'wait';" +
         "if(document.readyState==='loading')return 'wait';" +
         "if(document.readyState!=='complete')return 'interactive';" +
-        "if(busy)return 'busy';" +
+        // a "loading" element with no request running and nothing changing for 5 s is decoration, not work: do not sit it out
+        "if(busy&&(netBusy||(now-w.__ddgLast)<5000))return 'busy';" +
         "return ((now-w.__ddgLast)>=" + quietMs + ")?'ok':'loaded';"
 
     /**
@@ -1775,7 +1777,7 @@ object AutomationEngine {
         while (waited < maxMs && scope.isActive) {
             val progress = withContext(Dispatchers.Main) { webView.progress }
             val state = try {
-                evaluateJsSuspend(webView, "return (function(){" + readyProbeJs(quietMs, checkBusy && waited < 12_000L) + "})();", 2500L).trim('"')
+                evaluateJsSuspend(webView, "return (function(){" + readyProbeJs(quietMs, checkBusy && waited < 30_000L) + "})();", 2500L).trim('"')
             } catch (_: Exception) { "wait" }
             val now = System.currentTimeMillis()
             if (state == "ok" && progress >= 100) {
@@ -1788,7 +1790,7 @@ object AutomationEngine {
                 return
             }
             // an almost empty page (image / canvas only) that the browser says is loaded
-            if (state == "wait" && progress >= 100 && waited >= 6_000L) {
+            if (state == "wait" && progress >= 100 && waited >= 10_000L) {
                 Log.d(TAG, "Page usable: loaded but little content, waited=${waited}ms")
                 return
             }
@@ -1796,7 +1798,7 @@ object AutomationEngine {
                 if (loadedSince == 0L) loadedSince = now
                 // "loaded": content is there but the page keeps changing (ticker / ads): short grace period.
                 // "busy": a spinner / skeleton / request is really running: wait much longer before giving up.
-                val grace = if (state == "busy") 10_000L else if (progress >= 100) 2_500L else 4_000L
+                val grace = if (state == "busy") 25_000L else if (progress >= 100) 2_500L else 4_000L
                 if (now - loadedSince >= grace) {
                     Log.d(TAG, "Page usable: progress=$progress state=$state waited=${waited}ms (grace ${grace}ms)")
                     return
@@ -2242,7 +2244,12 @@ object AutomationEngine {
                 val prevSame = prev != null && VaultRepository.splitOrdinal(prev.fieldType).first == basePlain
                 val words = listOf(obj.optString("displayLabel"), obj.optString("placeholder"), obj.optString("ariaLabel"), name).joinToString(" ")
                 val saysConfirm = Regex("(confirm|re-?\\s?enter|re-?\\s?type|repeat|verify|again)", RegexOption.IGNORE_CASE).containsMatchIn(words)
-                if (saysConfirm || prevSame) "confirm$basePlain" else basePlain
+                // without such words, the box right after one of the same type is a confirm box only when it is that box REPEATED:
+                // "Current password" then "New password", or a second phone box with its own caption, are not
+                val repeated = prevSame && prev != null && prev.placeholder.trim().equals(obj.optString("placeholder").trim(), true) &&
+                    prev.ariaLabel.trim().equals(obj.optString("ariaLabel").trim(), true)
+                val newOrOld = Regex("\\b(new|current|old)\\b", RegexOption.IGNORE_CASE).containsMatchIn(words)
+                if (saysConfirm || (repeated && !newOrOld)) "confirm$basePlain" else basePlain
             } else basePlain
             // A second field of the same type on this page becomes "dob2", "email2"...: it has its own data pool.
             val sameBefore = if (plainType.isBlank()) 0 else hudRecordedSteps.count {
@@ -2346,6 +2353,9 @@ object AutomationEngine {
     /** "Expertise Beginner Intermediate Expert" (a drop-down's whole text) -> "Expertise". */
     private fun choiceLabel(obj: JSONObject, chosen: String, full: Boolean = false): String {
         var l = obj.optString("displayLabel", "").replace(Regex("([a-z])([A-Z])"), "$1 $2").replace(Regex("[_-]+"), " ").trim()
+        // "Choose Select your super hero's" -> "Choose super hero's"
+        val bare = l.replace(Regex("^(please\\s+)?(select|choose|pick)\\s+((your|the|a|an)\\s+)?", RegexOption.IGNORE_CASE), "")
+        if (bare.length >= 3) l = bare.replaceFirstChar { it.uppercase() }
         l = l.replace(Regex("^(ddl|drp|cmb|sel|lst|txt|chk)\\s+", RegexOption.IGNORE_CASE), "").replaceFirstChar { it.uppercase() }
         if (chosen.isNotBlank()) {
             val idx = l.indexOf(chosen, ignoreCase = true)

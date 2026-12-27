@@ -185,3 +185,12 @@ Single source of truth for Onyx Browser capabilities and status.
 - A search box whose list opens on focus is focused before the pick, and nothing is dragged while the box says its list is closed.
 - A confirm popup after a pick ("Use BOTSWANA") is not the list redrawn: its button is a click step of its own, matched at replay by the value just picked.
 - Deleting a drop-down step ends its list session, so the next pick records it again.
+
+### Round 15 notes (recorder v53)
+
+- A list whose option values are numbers is a dial-code list only when it sits beside the phone box and is not labelled as a country list.
+- A box labelled Phone / Mobile is a phone box even when its `name` says username. A search box is skipped only while a picker is really open.
+- Six unnamed narrow boxes under an "OTP / verification" heading are one Verification Code step.
+- A second e-mail / phone box right after the first is "Confirm" only when it says so or repeats the same placeholder and label.
+- Many more field types (number, time, age, card, bank, work, education, social accounts and more), detected from the box's own words and listed in "Pick a type". Typing in the name box filters that list. They are filled only from data of their own name; a time with no data is made up.
+- Page waiting: up to 45 s for a page that is not ready and 25 s for real work (requests, changes); a "loading" element with nothing happening for 5 s is ignored. A replay step looks for its element for 15 s, or up to 25 s while the page is still busy.
