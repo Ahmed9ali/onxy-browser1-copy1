@@ -77,6 +77,7 @@ fun ScriptDetailScreen(
     var loopWaitIn by remember { mutableStateOf("0") }
     // Choice step editor
     var choiceOptionIn by remember { mutableStateOf("") }
+    var popupTextIn by remember { mutableStateOf("") }
     var choiceKeyIn by remember { mutableStateOf("") }
 
     // ---- Drag state ----
@@ -400,6 +401,7 @@ fun ScriptDetailScreen(
                                 .clickable {
                                     choiceOptionIn = step.buttonLabel
                                     choiceKeyIn = step.dataKey
+                                    popupTextIn = step.dialogAnswer.removePrefix("text:")
                                     stepToEdit = step
                                 }
                                 .padding(12.dp),
@@ -888,6 +890,22 @@ fun ScriptDetailScreen(
                             },
                         )
                     }
+                    // the step opened a page popup with an input box (prompt): what the replay types into it
+                    if (step.dialogAnswer.startsWith("text:")) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("Text to type into the popup", color = AutomationTheme.colors.text.secondary, fontSize = 12.sp)
+                        LoopTextField("Popup text", popupTextIn) { popupTextIn = it }
+                        Spacer(Modifier.height(8.dp))
+                        DdgPrimaryButton(
+                            text = "Save popup text",
+                            onClick = {
+                                steps = steps.map {
+                                    if (it.id == step.id) it.copy(dialogAnswer = "text:$popupTextIn") else it
+                                }
+                                stepToEdit = null
+                            },
+                        )
+                    }
                     Spacer(Modifier.height(16.dp))
                     DdgSecondaryButton(
                         text = "Delete Step",
@@ -945,6 +963,7 @@ private fun loopLabel(step: RecordedStep, steps: List<RecordedStep>): String {
 }
 
 private fun stepSubtitle(step: RecordedStep): String = when {
+    step.dialogAnswer.startsWith("text:") -> "Types into popup: ${step.dialogAnswer.removePrefix("text:").ifEmpty { "(nothing)" }}"
     step.kind == StepKind.LoopStart -> "Loop - steps below repeat until End Loop"
     step.kind == StepKind.LoopEnd -> "Loop - repeats from the matching Start Loop"
     step.isLoop -> "Type: Loop (repeats a block of steps)"

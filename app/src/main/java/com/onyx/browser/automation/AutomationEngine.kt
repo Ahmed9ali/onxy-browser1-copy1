@@ -778,6 +778,19 @@ object AutomationEngine {
     private val filledByBase = HashMap<String, ArrayList<String>>()
     private val CONFIRM_OF = mapOf("confirmemail" to "email", "confirmphone" to "phone", "confirmpassword" to "password")
 
+    private const val PICK_CONFIRM_WAIT_MS = 6_000L
+    private val PICK_CONFIRM_WORDS = Regex("^(use|keep|switch to|change to)\\s+\\S", RegexOption.IGNORE_CASE)
+
+    /** A button that only confirms the pick made just before it ("Use BANGLADESH"). */
+    private fun isPickConfirm(steps: List<RecordedStep>, index: Int): Boolean {
+        val before = steps.getOrNull(index - 1) ?: return false
+        if (before.kind != StepKind.Field) return false
+        val base = VaultRepository.splitOrdinal(before.fieldType).first
+        if (base !in PICKER_BASES && base != "choice") return false
+        val step = steps[index]
+        return listOf(step.buttonLabel, step.displayLabel).any { PICK_CONFIRM_WORDS.containsMatchIn(it.trim()) }
+    }
+
     private fun clickParams(step: RecordedStep): JSONObject {
         val labels = listOf(step.buttonLabel, step.displayLabel, step.ariaLabel)
             .map { it.trim() }
@@ -1443,9 +1456,14 @@ object AutomationEngine {
                         updateStatus("Clicking ${step.displayLabel}...")
                         if (config.humanize) delay(Random.nextLong(500, 3000))
 
-                        val res = execStep(webView, "click", clickParams(step), frameHostOf(step))
+                        // "Use BOTSWANA" after picking a country: the page only asks when the pick CHANGED something. If the site already
+                        // had that country, no such button appears and there is nothing to confirm.
+                        val onlyIfAsked = isPickConfirm(script.steps, stepIdx)
+                        val res = execStep(webView, "click", clickParams(step).apply { if (onlyIfAsked) put("waitMs", PICK_CONFIRM_WAIT_MS) }, frameHostOf(step))
                         val ok = res.optBoolean("ok", false)
-                        if (ok) {
+                        if (!ok && onlyIfAsked && res.optString("err").contains("click target not found")) {
+                            Log.d(TAG, "ClickNext '${step.displayLabel}': the page did not ask to confirm the pick, carrying on")
+                        } else if (ok) {
                             Log.d(TAG, "ClickNext '${step.displayLabel}' succeeded via ${res.optString("via").ifBlank { "unknown" }}")
                             updateStatus("Waiting for page...")
                             lastClickAt = System.currentTimeMillis()
@@ -1473,7 +1491,8 @@ object AutomationEngine {
                             lastError = res.optString("err").ifBlank { "no result from page (timeout)" }
                             Log.e(TAG, "ClickNext '${step.displayLabel}' failed: $lastError")
                         }
-                        ok
+                        // lastError is only set by a failure that matters: an unasked confirmation is not one
+                        ok || (onlyIfAsked && lastError.isBlank())
                     }
                 }
 
