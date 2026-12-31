@@ -606,6 +606,12 @@ class BrowserWebView @JvmOverloads constructor(
                     DevToolsManager.consoleBufferScript,
                     setOf("*")
                 )
+                // Web Speech Synthesis is missing in Android WebView: keep pages that expect it from crashing
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    SpeechCompatBridge.script,
+                    setOf("*")
+                )
                 // Desktop Mode Viewport Scaling & Client Hints spoofing
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     this,

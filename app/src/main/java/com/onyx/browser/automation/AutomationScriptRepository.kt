@@ -67,8 +67,8 @@ data class AutomationScript(
                 url = json.optString("url"),
                 host = json.optString("host"),
                 name = json.optString("name"),
-                groupNames = groupNames,
-                defaultGroupName = json.optString("defaultGroupName"),
+                // a script's old "default data" group is one of its datasets now
+                groupNames = (groupNames + listOfNotNull(json.optString("defaultGroupName").takeIf { it.isNotBlank() })).distinct(),
                 humanize = json.optBoolean("humanize", false),
                 createdAt = json.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),

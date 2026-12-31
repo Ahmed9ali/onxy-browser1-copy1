@@ -112,7 +112,6 @@ fun AutomationNavHost(
                     VaultRepository.addGroup(filename, lines.ifBlank { text }, screen.type)
                     current = AutomationScreen.MyData
                 },
-                onGenerateClick = { current = AutomationScreen.GenerateData(screen.type) },
             )
 
             is AutomationScreen.PasteData -> PasteDataScreen(

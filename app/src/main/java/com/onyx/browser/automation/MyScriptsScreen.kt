@@ -1,5 +1,6 @@
 package com.onyx.browser.automation
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -33,6 +34,7 @@ fun MyScriptsScreen(
     var scriptToRun by remember { mutableStateOf<AutomationScript?>(null) }
     var runCountInput by remember { mutableStateOf("1") }
     val screenContext = LocalContext.current
+    var scriptToImport by remember { mutableStateOf<AutomationScript?>(null) }
 
     val scripts = AutomationScriptRepository.scripts.value.sortedByDescending { it.createdAt }
 
@@ -64,6 +66,13 @@ fun MyScriptsScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = {
+                val found = ScriptShareController.fromClipboard(screenContext)
+                if (found == null) Toast.makeText(screenContext, "Copy a shared script first, then tap Import", Toast.LENGTH_LONG).show()
+                else scriptToImport = found
+            }) {
+                Text("Import", color = AutomationTheme.colors.brand.accentBlue, fontSize = 14.sp)
+            }
         }
 
         if (scripts.isEmpty()) {
@@ -101,6 +110,10 @@ fun MyScriptsScreen(
                             renameInput = script.name
                             overflowMenuFor = null
                         },
+                        onShareClick = {
+                            overflowMenuFor = null
+                            ScriptShareController.share(screenContext, script)
+                        },
                         onDeleteClick = {
                             scriptToDelete = script.id
                             overflowMenuFor = null
@@ -123,6 +136,20 @@ fun MyScriptsScreen(
                 scriptToDelete = null
             },
             onDismiss = { scriptToDelete = null },
+        )
+    }
+
+    scriptToImport?.let { script ->
+        InAppConfirmDialog(
+            title = "Import script?",
+            message = "\"${script.name}\"\n${script.steps.size} steps on ${script.host}\n\nWhen run, it types your data into that site. Import it only from someone you trust.",
+            confirmLabel = "Import",
+            cancelLabel = "Cancel",
+            onConfirm = {
+                AutomationScriptRepository.saveScript(script)
+                scriptToImport = null
+            },
+            onDismiss = { scriptToImport = null },
         )
     }
 
@@ -170,6 +197,7 @@ private fun ScriptRow(
     onPlayClick: () -> Unit,
     onOverflowClick: () -> Unit,
     onRenameClick: () -> Unit,
+    onShareClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -250,6 +278,11 @@ private fun ScriptRow(
                     icon = drawable.ic_edit_24,
                     label = "Rename",
                     onClick = onRenameClick,
+                )
+                OverflowRow(
+                    icon = drawable.ic_share,
+                    label = "Share",
+                    onClick = onShareClick,
                 )
                 OverflowRow(
                     icon = drawable.ic_fire_24,

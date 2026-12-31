@@ -303,12 +303,6 @@ fun SettingsScreen(
                     onClick = onSitePermissionsClick
                 )
 
-                PreferenceItem(
-                    title = "User Scripts",
-                    subtitle = userScriptsStatus,
-                    icon = Icons.Default.Code,
-                    onClick = onUserScriptsClick
-                )
             }
 
             ExpressiveSectionHeader(

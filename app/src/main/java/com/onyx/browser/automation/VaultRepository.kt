@@ -723,7 +723,8 @@ object VaultRepository {
                     name = gName,
                     entries = entries.map { repairEntry(it, gName) },
                     pinned = groupJson.optBoolean("pinned", false),
-                    type = try { DataGroupType.valueOf(groupJson.optString("type", "RECURRING")) } catch (_: Exception) { DataGroupType.RECURRING }
+                    // "Default Data" was removed: a group saved as default is an ordinary (recurring) dataset now
+                    type = DataGroupType.RECURRING,
                 )
             }
         } catch (e: Exception) {
