@@ -132,12 +132,12 @@ class SettingsActivity : AppCompatActivity() {
             "Manage custom userscripts & extensions"
         }
 
-        val cachedUpdate = AppUpdateManager.getCachedUpdate(this)
+        val cachedUpdate: com.onyx.browser.update.UpdateInfo? = null   // the app does not announce updates of itself
         if (cachedUpdate != null) {
             aboutSubtitle = "Update available: ${cachedUpdate.tagName}"
             hasUpdateBadge = true
         } else {
-            aboutSubtitle = "Version, release notes & update checker"
+            aboutSubtitle = "Version and build info"
             hasUpdateBadge = false
         }
     }

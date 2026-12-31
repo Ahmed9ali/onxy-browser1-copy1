@@ -217,6 +217,19 @@ object AutomationEngine {
     var hudRecordedSteps by mutableStateOf<List<RecordedStep>>(emptyList()); private set
     var hudRecordingPhase by mutableStateOf(RecordingPhase.Capturing); private set
     var hudRecordingPaused by mutableStateOf(false); private set
+
+    /**
+     * True while a recording is capturing or a replay is working the page: the keyboard must not come up then. Paused,
+     * the save panel, and a replay waiting for the person (captcha, more data) give it back.
+     */
+    fun keyboardBlocked(): Boolean {
+        if (hudMode == HudMode.Recording) return hudRecordingPhase == RecordingPhase.Capturing && !hudRecordingPaused
+        return when (hudState) {
+            AutomationState.NAVIGATING, AutomationState.SCANNING, AutomationState.FILLING, AutomationState.CLICKING_NEXT,
+            AutomationState.WAITING_SETTLE, AutomationState.CLEARING_DATA -> true
+            else -> false
+        }
+    }
     var hudRecordingHost by mutableStateOf(""); private set
     var hudRecordingUrl by mutableStateOf(""); private set
     /** True when the page's recorder confirms that a tap made now is recorded. */
