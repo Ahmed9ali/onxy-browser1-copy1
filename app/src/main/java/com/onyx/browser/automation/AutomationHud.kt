@@ -613,7 +613,14 @@ private fun HudRunningPanel() {
                     )
                 }
             }
-            AutomationState.COMPLETED -> DdgPrimaryButton(text = "Automation Finished", onClick = { AutomationEngine.stopAutomation() })
+            AutomationState.COMPLETED -> {
+                val ruleLog = AutomationEngine.hudRuleLog
+                if (ruleLog.isNotEmpty()) {
+                    ruleLog.takeLast(5).forEach { Text(it, color = AutomationTheme.colors.text.secondary, fontFamily = VarelaRound, fontSize = 11.sp) }
+                    Spacer(Modifier.height(8.dp))
+                }
+                DdgPrimaryButton(text = "Automation Finished", onClick = { AutomationEngine.stopAutomation() })
+            }
             else -> {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state == AutomationState.PAUSED) DdgPrimaryButton(text = "Resume", onClick = { AutomationEngine.resumeAutomation() }, modifier = Modifier.weight(1f))

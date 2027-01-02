@@ -5,7 +5,7 @@ const http = require("http"), fs = require("fs"), path = require("path");
 const { chromium, devices } = require("playwright");
 const ASSETS = path.join(__dirname, "../../app/src/main/assets/automation");
 const FIX = path.join(__dirname, "fixtures");
-const EXEC = ["automation_dropdown.js", "automation_executor.js"].map(f => fs.readFileSync(path.join(ASSETS, f), "utf8")).join("\n;\n");
+const EXEC = ["automation_dropdown.js", "automation_executor.js", "automation_condition.js"].map(f => fs.readFileSync(path.join(ASSETS, f), "utf8")).join("\n;\n");
 const INJECT = (process.env.INJECT_FILES ? process.env.INJECT_FILES.split(",") : ["automation_dropdown.js", "automation_recorder.js"]).map(f => fs.readFileSync(path.join(ASSETS, f), "utf8")).join("\n;\n");
 
 class EngineSim {

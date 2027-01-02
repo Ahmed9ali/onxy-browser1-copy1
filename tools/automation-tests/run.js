@@ -1231,4 +1231,149 @@ test("R19 browsing: a page that uses speech synthesis does not crash where the e
   need(!out.had && out.voices === 0 && out.err === "synthesis-unavailable", JSON.stringify(out));
   await p.close();
 });
+// ---- "if ... then" conditions (automation_condition.js)
+const condOpen = (open) => open("cond.html", { exec: true });
+const look = async (p, id, kind, phrases, baseline) => JSON.parse(await p.page.evaluate((s) => window.__ruleWatch.poll([s]), { id, kind, phrases, baseline }))[id];
+const press = async (p, text, watch, waitMs) => JSON.parse(await p.page.evaluate((a) => window.__ruleWatch.click(a), { text, watch, waitMs: waitMs || 2500 }));
+const pressed = (p, html) => p.page.evaluate((h) => { window.hits = []; document.getElementById("later").innerHTML = h; window.note = window.note || ((e) => window.hits.push(e.target.id)); document.addEventListener("click", window.note); }, html);
+
+test("condition: text that is hidden, faded, collapsed, off screen or in a script does not count", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  const a = await look(p, "a", "text", ["account locked"], true); need(!a.now && !a.fresh, "saw hidden text " + JSON.stringify(a));
+  await p.wait(500); const b = await look(p, "a", "text", ["account locked"]); need(!b.now && !b.fresh, "later: " + JSON.stringify(b));
+  await p.close();
+});
+test("condition: message appearing later, split by tags, other case, spacing and curly apostrophe", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await look(p, "a", "text", ["This EMAIL  is already used", "doesn't exist"], true);
+  await p.page.evaluate(() => show("This email is <b>already</b>\n used.", 300));
+  await p.wait(700); const a = await look(p, "a", "text", ["This EMAIL  is already used"]); need(a.now && a.fresh, JSON.stringify(a));
+  await look(p, "c", "text", ["doesn't exist"], true);
+  await p.page.evaluate(() => show("User doesn\u2019t exist"));
+  await p.wait(300); const c = await look(p, "c", "text", ["doesn't exist"]); need(c.fresh, "apostrophe");
+  await p.close();
+});
+test("condition: a toast that is gone before anyone looks is still caught", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await look(p, "a", "text", ["already used"], true);
+  await p.page.evaluate(() => show("Email already used", 200, 500));
+  await p.wait(1500); const a = await look(p, "a", "text", ["already used"]); need(a.fresh && !a.now, JSON.stringify(a));
+  await p.close();
+});
+test("condition: a message left from the last try is not new; written again, or hidden and shown again, it is", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await p.page.evaluate(() => { document.getElementById("err").textContent = "Already used"; });
+  const a = await look(p, "a", "text", ["already used"], true); need(a.now && !a.fresh, "old counted as new " + JSON.stringify(a));
+  await p.page.evaluate(() => { document.getElementById("email").value = "x"; document.body.classList.add("busy"); });
+  await p.wait(400); const b = await look(p, "a", "text", ["already used"]); need(b.now && !b.fresh, "unrelated change " + JSON.stringify(b));
+  await p.page.evaluate(() => { document.getElementById("err").textContent = "Already used"; });
+  await p.wait(300); const c = await look(p, "a", "text", ["already used"]); need(c.fresh, "rewritten");
+  await look(p, "d", "text", ["already used"], true);
+  await p.page.evaluate(() => { const e = document.getElementById("err"); e.style.display = "none"; setTimeout(() => { e.style.display = ""; }, 500); });
+  await p.wait(900); const d = await look(p, "d", "text", ["already used"]); need(d.fresh, "hidden and shown again");
+  await p.close();
+});
+test("condition: inside shadow DOM, open and closed", async ({ open, sim }) => {
+  for (const closed of [false, true]) {
+    const p = await condOpen(open);
+    await look(p, "a", "text", ["in the shadow"], true);
+    await p.page.evaluate((c) => { window.closedMode = c; shadow("<div><p>Message in the shadow</p><button onclick='this.textContent=\"pressed\"'>Shadow OK</button></div>"); }, closed);
+    await p.wait(400); const a = await look(p, "a", "text", ["in the shadow"]); need(a.now && a.fresh, "closed=" + closed + " " + JSON.stringify(a));
+    const r = await press(p, "Shadow OK", "a"); need(r.ok, "click closed=" + closed + " " + r.err);
+    await p.close();
+  }
+});
+test("condition: inside a same-origin frame and a frame of another site; its button can be pressed", async ({ open, sim, port }) => {
+  for (const origin of ["", "http://localhost:" + port]) {
+    const p = await condOpen(open);
+    await look(p, "a", "text", ["already used"], true);
+    await p.page.evaluate((o) => { document.getElementById("later").innerHTML = '<p>x</p><iframe style="width:300px;height:150px" src="' + o + '/cond_frame.html?msg"></iframe>'; }, origin);
+    let a = {}; for (let i = 0; i < 15 && !a.fresh; i++) { await p.wait(250); a = await look(p, "a", "text", ["already used"]); }
+    need(a.fresh && a.now, "frame " + (origin || "same") + " " + JSON.stringify(a));
+    const r = await press(p, "Retry now", "a"); need(r.ok, "press " + r.err);
+    await p.wait(300);
+    const txt = await p.page.frames().find((f) => f.url().includes("cond_frame")).evaluate(() => document.getElementById("b").textContent);
+    need(txt === "pressed", "not pressed: " + txt);
+    need(r.native && r.native.y > 0 && r.native.x > 0, "no position for a real tap");
+    await p.close();
+  }
+});
+test("condition: element by name and by CSS selector; a bad selector is reported", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await look(p, "e", "element", ["Got it"], true); await look(p, "c", "css", [".popup"], true);
+  await p.page.evaluate(() => show('<div class="popup" style="padding:8px">News <button aria-label="Got it">x</button></div>'));
+  await p.wait(300);
+  need((await look(p, "e", "element", ["Got it"])).fresh, "by name");
+  need((await look(p, "c", "css", [".popup"])).fresh, "by css");
+  need(/selector/.test((await look(p, "z", "css", ["[["], true)).err), "bad selector silent");
+  await p.close();
+});
+test("condition click: exact name only (never 'Close account' for 'Close'), arrows around the name are fine", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await pressed(p, '<button id="acc">Close account</button>');
+  const r = await press(p, "Close", "", 900); need(!r.ok && /showed up/.test(r.err), JSON.stringify(r));
+  await pressed(p, '<button id="acc">Close account</button> <a id="c" href="#">Continue \u2192</a>');
+  const s = await press(p, "continue", ""); need(s.ok, s.err); await p.wait(200);
+  need((await p.page.evaluate(() => window.hits)).join() === "c", "pressed the wrong one");
+  await p.close();
+});
+test("condition click: a button that appears late, is disabled for a while or under a cover is waited for", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await pressed(p, "");
+  await p.page.evaluate(() => { show('<button id="late" disabled>Proceed</button>', 500); setTimeout(() => document.getElementById("late").disabled = false, 1300); });
+  const r = await press(p, "Proceed", "", 4000); need(r.ok, r.err); await p.wait(200);
+  need((await p.page.evaluate(() => window.hits)).join() === "late", "late");
+  await pressed(p, '<button id="u">Proceed</button><div id="cover" style="position:fixed;inset:0;background:#0008"></div>');
+  const s = await press(p, "Proceed", "", 900); need(!s.ok && /covered/.test(s.err), JSON.stringify(s));
+  await p.page.evaluate(() => setTimeout(() => document.getElementById("cover").remove(), 500));
+  const t = await press(p, "Proceed", "", 4000); need(t.ok, t.err);
+  await pressed(p, '<button id="d" disabled>Proceed</button>');
+  const u = await press(p, "Proceed", "", 900); need(!u.ok && /disabled/.test(u.err), JSON.stringify(u));
+  await p.close();
+});
+test("condition click: two buttons with the same name - the one next to the message; with no way to tell, none", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await pressed(p, '<div><button id="top">OK</button></div><div style="height:250px"></div><div><p id="mm"></p><button id="near">OK</button></div>');
+  await look(p, "a", "text", ["went wrong"], true);
+  await p.page.evaluate(() => document.getElementById("mm").textContent = "Something went wrong");
+  await p.wait(300); await look(p, "a", "text", ["went wrong"]);
+  const r = await press(p, "OK", "a"); need(r.ok, r.err); await p.wait(200);
+  need((await p.page.evaluate(() => window.hits)).join() === "near", "wrong OK");
+  await pressed(p, '<button id="one">OK</button> <button id="two">OK</button>');
+  const s = await press(p, "OK", "", 900); need(!s.ok && /named/.test(s.err), JSON.stringify(s));
+  need((await p.page.evaluate(() => window.hits)).length === 0, "pressed one of two anyway");
+  await p.close();
+});
+test("condition click: a styled div button, a button below the fold, and a plain div that only listens", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await pressed(p, '<div id="dv" style="cursor:pointer;display:inline-block;padding:8px"><span id="sp">Try again</span></div><div style="height:1500px"></div><button id="low">Way down</button><div id="plain">Tap me here</div>');
+  need((await press(p, "Try again", "")).ok, "styled div");
+  await p.wait(100);
+  need((await press(p, "Way down", "")).ok, "below the fold");
+  await p.wait(100);
+  need((await press(p, "Tap me here", "")).ok, "plain div");
+  await p.wait(200);
+  const h = await p.page.evaluate(() => window.hits.join());
+  need(h === "dv,low,plain", h);
+  await p.close();
+});
+test("condition click: the engine can ask for a real tap when the page ignored the click", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await pressed(p, '<button id="deaf">Send</button>');
+  const r = await press(p, "Send", ""); need(r.ok, r.err); await p.wait(300);
+  const c = await p.exec("clickcheck", {}); need(!c.ok && c.native && c.native.y > 0, JSON.stringify(c));
+  const left = await p.page.evaluate(() => { window.__ruleWatch.stop(); return Object.keys(JSON.parse(window.__ruleWatch.poll([]))).length; });
+  need(left === 0, "watches left");
+  await p.close();
+});
+test("condition: a page that keeps changing all the time does not hold up a look", async ({ open, sim }) => {
+  const p = await condOpen(open);
+  await p.page.evaluate(() => { const l = document.getElementById("later"); for (let i = 0; i < 3000; i++) { const d = document.createElement("div"); d.textContent = "row " + i; l.appendChild(d); } let n = 0; setInterval(() => { l.firstChild.textContent = "tick " + (n++); }, 16); });
+  await look(p, "a", "text", ["already used"], true);
+  const t = Date.now(); for (let i = 0; i < 5; i++) await look(p, "a", "text", ["already used"]);
+  need(Date.now() - t < 1500, "five looks took " + (Date.now() - t));
+  await p.page.evaluate(() => show("Email already used"));
+  await p.wait(500); need((await look(p, "a", "text", ["already used"])).fresh, "missed on a busy page");
+  await p.close();
+});
 run(T, process.argv[2]);

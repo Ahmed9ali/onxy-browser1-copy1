@@ -243,3 +243,14 @@ Single source of truth for Onyx Browser capabilities and status.
 - A link from another app always opens in a new tab; open homepage tabs stay.
 - The tab list is laid out at the current tab from the first frame.
 - Scripts are shared as a `.txt` file and imported by picking a `.txt` file.
+
+## Automation: "If" conditions (stage 1)
+Added per script on its page in My Scripts, under the steps. A rule is tied to one step.
+- **Look for:** words shown on the page, a button / link / box by name, or a CSS selector. Several lines = any one of them.
+- **Actions, in order:** click a button by its name (it need not be recorded), wait, refresh, run again from the start or from an earlier step, stop.
+- **Limits:** tries in a row (default 3), minutes of trying (default 5), and 200 actions per run of the script.
+- Watching starts before the step runs, so a short toast is caught. Only visible text counts.
+- After a retry, a message still standing from the last try is not treated as new; if it cannot be told apart the run stops and says why.
+- A click needs one clear button: exact name, visible, enabled, uncovered. With two of the same name the one nearest the message is used, otherwise the run stops.
+- The HUD and the script page show what the rules did.
+- Not covered: text inside images or canvas, components that cannot be read, captchas. A retry types the same data again (switching datasets is stage 2).

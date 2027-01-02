@@ -21,6 +21,8 @@ data class AutomationScript(
     val steps: List<RecordedStep>,
     /** The recurring groups that existed when [groupNames] was last chosen: a group made later can still be ticked for the script. */
     val knownGroups: List<String> = emptyList(),
+    /** "If ... then" rules, each tied to a step. */
+    val rules: List<ConditionRule> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -34,6 +36,7 @@ data class AutomationScript(
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("steps", JSONArray().apply { steps.forEach { put(it.toJson()) } })
+        if (rules.isNotEmpty()) put("rules", JSONArray().apply { rules.forEach { put(it.toJson()) } })
     }
 
     companion object {
@@ -74,6 +77,9 @@ data class AutomationScript(
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),
                 steps = steps,
                 knownGroups = json.optJSONArray("knownGroups")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                rules = json.optJSONArray("rules")?.let { a ->
+                    (0 until minOf(a.length(), ConditionRule.MAX_RULES)).map { ConditionRule.fromJson(a.getJSONObject(it)) }
+                } ?: emptyList(),
             )
         }
     }
@@ -112,8 +118,17 @@ object AutomationScriptRepository {
 
     fun deleteScript(id: String) {
         scripts.value = scripts.value.filterNot { it.id == id }
+        prefs?.edit()?.remove("log_$id")?.apply()
         save()
     }
+
+    /** What the rules did the last time this script ran. */
+    fun saveRunLog(id: String, lines: List<String>) {
+        prefs?.edit()?.putString("log_$id", lines.joinToString("\n"))?.apply()
+    }
+
+    fun runLog(id: String): List<String> =
+        prefs?.getString("log_$id", null)?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
 
     fun getScript(id: String): AutomationScript? =
         scripts.value.firstOrNull { it.id == id }

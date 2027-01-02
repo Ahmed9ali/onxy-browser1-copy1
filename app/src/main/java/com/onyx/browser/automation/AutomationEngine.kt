@@ -609,6 +609,9 @@ object AutomationEngine {
         val loopPass: Map<String, Int>,
         val skippedSteps: Int,
         val reloadRecoveries: Int,
+        val rules: RuleLedger = RuleLedger(),
+        /** Paused while a rule was being checked: the step itself is done and must not be done (clicked) twice. */
+        val stepDone: Boolean = false,
     )
     @Volatile private var resumePoint: ResumePoint? = null
 
@@ -835,8 +838,11 @@ object AutomationEngine {
         }
     }
 
+    private fun conditionModule(): String =
+        appContext?.assets?.open("automation/automation_condition.js")?.bufferedReader()?.use { it.readText() }.orEmpty()
+
     private fun loadExecutor(): String? = executorJs ?: try {
-        appContext?.assets?.open("automation/automation_executor.js")?.bufferedReader()?.use { it.readText() }?.let { dropdownModule() + "\n;\n" + it }?.also { executorJs = it }
+        appContext?.assets?.open("automation/automation_executor.js")?.bufferedReader()?.use { it.readText() }?.let { dropdownModule() + "\n;\n" + it + "\n;\n" + conditionModule() }?.also { executorJs = it }
     } catch (e: Exception) { null }
 
     /** Registers the executor as a document-start script, so it also exists inside iframes of every page load. */
@@ -1179,11 +1185,45 @@ object AutomationEngine {
         navigateFirstCycle: Boolean = true,
         resume: ResumePoint? = null,
     ) {
-        if (resume == null) runSkipNotes.clear()
+        val watcher = currentWebView?.get()?.let { wv ->
+            ConditionWatchController(
+                scope,
+                eval = { js -> evaluateJsSuspend(wv, js, 2_000L) },
+                prepare = { ensureExecutor(wv) },
+            )
+        } ?: return
+        try {
+            runScriptCycles(script, config, navigateFirstCycle, resume, watcher)
+        } finally {
+            watcher.close()
+        }
+    }
+
+    private suspend fun runScriptCycles(
+        script: AutomationScript,
+        config: AutomationConfig,
+        navigateFirstCycle: Boolean,
+        resume: ResumePoint?,
+        watcher: ConditionWatchController,
+    ) {
+        if (resume == null) {
+            runSkipNotes.clear()
+            hudRuleLog = emptyList()
+            AutomationScriptRepository.saveRunLog(script.id, emptyList())
+        }
         var pendingResume = resume
         val webView = currentWebView?.get() ?: run {
             Log.e(TAG, "runScriptExecution: webView is null")
             return
+        }
+        val stepIds = script.steps.map { it.id }
+        script.rules.forEachIndexed { i, rule ->
+            ConditionRule.problem(rule, stepIds)?.let { problem ->
+                noteRule(script, "Did not start: condition ${i + 1} (${rule.title}): $problem")
+                updateState(AutomationState.COMPLETED)
+                updateStatus("Not started. Condition ${i + 1}: $problem. Fix it in My Scripts.")
+                return
+            }
         }
         var completed = hudCompleted
         var isFirst = true
@@ -1268,6 +1308,20 @@ object AutomationEngine {
             val typedText = ArrayList<Pair<Int, String>>(rp?.typedText ?: emptyList())   // text boxes typed this pass (a country pick may wipe them)
             val loopPass = HashMap<String, Int>(rp?.loopPass ?: emptyMap())   // loop step id -> passes of its block already done this cycle
             var loopJumpTo = -1
+            val ledger = rp?.rules?.copy() ?: RuleLedger()
+            var stepAlreadyDone = rp?.stepDone == true
+            var rerunTarget = -1   // the step a rule went back to: it has to work, or the page is not what the rule expected
+
+            /** A rule ends the run: say why, and leave the data entry unticked. */
+            fun halt(reason: String) {
+                noteRule(script, "Stopped after step ${stepIdx + 1}: $reason")
+                resumePoint = null
+                updateState(AutomationState.COMPLETED)
+                updateStatus("Stopped after step ${stepIdx + 1}: $reason".take(200))
+                removeExecutorScript()
+                webView.evaluateJavascript("try { window.__automation_active = false; } catch(_) {}", null)
+                onAutomationFinished?.invoke(completed)
+            }
 
             while (stepIdx < script.steps.size) {
                 loopJumpTo = -1
@@ -1278,7 +1332,9 @@ object AutomationEngine {
                     return
                 }
                 // where a Pause would leave us: this step is redone on Resume
-                resumePoint = ResumePoint(script, stepIdx, segmentStart, activeProfile, defaultProfile, ArrayList(typedText), HashMap(loopPass), skippedSteps, reloadRecoveries)
+                val skipStep = stepAlreadyDone
+                stepAlreadyDone = false
+                resumePoint = ResumePoint(script, stepIdx, segmentStart, activeProfile, defaultProfile, ArrayList(typedText), HashMap(loopPass), skippedSteps, reloadRecoveries, ledger.copy(), skipStep)
                 if (step.kind == StepKind.Field || step.kind == StepKind.ClickNext) {
                     if (!docAlive(webView)) {
                         // the page reloaded / navigated by itself: whatever was typed into the old page is gone
@@ -1302,8 +1358,11 @@ object AutomationEngine {
                 }
                 Log.d(TAG, "runScriptExecution: step ${stepIdx + 1}/${script.steps.size} kind=${step.kind} label=${step.displayLabel}")
                 lastError = ""
+                // watched from BEFORE the step: a message that comes and goes while it runs is still caught
+                val rulesHere = script.rules.filter { it.afterStepId == step.id }
+                for (rule in rulesHere) watcher.arm(rule, oldCounts = skipStep)
 
-                val stepOk: Boolean = when (step.kind) {
+                val stepOk: Boolean = if (skipStep) true else when (step.kind) {
                     StepKind.Field -> {
                         updateState(AutomationState.FILLING)
                         // "Confirm email" types the SAME e-mail as its e-mail box (1st confirm <- 1st e-mail, 2nd confirm <- 2nd e-mail), like confirm password
@@ -1460,15 +1519,7 @@ object AutomationEngine {
                     }
 
                     StepKind.RefreshPage -> {
-                        updateStatus("Refreshing the page...")
-                        markDoc(webView)
-                        withContext(Dispatchers.Main) { webView.reload() }
-                        // wait until the NEW document has replaced the old one, then until it has loaded
-                        var w = 0L
-                        while (w < 6000L && docAlive(webView)) { delay(200); w += 200 }
-                        waitForPageReady(webView)
-                        ensureExecutor(webView)
-                        markDoc(webView)
+                        reloadPage(webView)
                         segmentStart = stepIdx + 1   // what was typed before the refresh is gone on purpose: never redo it
                         true
                     }
@@ -1536,6 +1587,85 @@ object AutomationEngine {
                     updateStatus(msg)
                     delay(STEP_FAIL_WAIT_MS)
                 }
+                val wasRerunTarget = stepIdx == rerunTarget
+                if (wasRerunTarget) rerunTarget = -1
+
+                var fired: ConditionRule? = null
+                if (rulesHere.isNotEmpty()) {
+                    resumePoint = ResumePoint(script, stepIdx, segmentStart, activeProfile, defaultProfile, ArrayList(typedText), HashMap(loopPass), skippedSteps, reloadRecoveries, ledger.copy(), true)
+                    updateStatus("Checking for ${rulesHere.joinToString(" / ") { it.title }}...".take(160))
+                    val check = watcher.check(rulesHere, ledger)
+                    check.stop?.let { halt(it); return }
+                    fired = check.fired
+                }
+                // going on after a failed step is fine in a plain run, but not right after going back: nothing says this is the right page
+                if (fired == null && wasRerunTarget && !stepOk) {
+                    halt("after going back, this step did not work" + if (lastError.isNotBlank()) " ($lastError)" else "")
+                    return
+                }
+
+                val rule = fired
+                if (rule != null) {
+                    ledger.fire(rule, System.currentTimeMillis())?.let { halt(it); return }
+                    noteRule(script, "After step ${stepIdx + 1}: saw ${rule.title} (try ${ledger.tries(rule.id)} of ${rule.maxTries})")
+                    var jumpTo = -1
+                    for (action in rule.actions) {
+                        when (action.kind) {
+                            RuleActionKind.Wait -> {
+                                val ms = action.waitMs.coerceIn(0L, MAX_WAIT_MS)
+                                noteRule(script, "  waited ${ms / 1000}s")
+                                updateStatus("Waiting ${ms / 1000}s...")
+                                delay(ms)
+                            }
+                            RuleActionKind.Click -> {
+                                updateState(AutomationState.CLICKING_NEXT)
+                                updateStatus("Clicking \"${action.text}\"...")
+                                val res = clickByName(webView, action.text, watcher.watchId(rule.id))
+                                if (!res.optBoolean("ok", false)) {
+                                    halt(res.optString("err").ifBlank { "the page did not answer while looking for \"${action.text}\"" })
+                                    return
+                                }
+                                noteRule(script, "  clicked \"${action.text}\"")
+                                if (res.optBoolean("navigated", false)) segmentStart = stepIdx + 1
+                            }
+                            RuleActionKind.Refresh -> {
+                                noteRule(script, "  refreshed the page")
+                                reloadPage(webView)
+                                segmentStart = stepIdx + 1
+                            }
+                            RuleActionKind.Stop -> {
+                                halt("${rule.title} showed, and the rule says to stop")
+                                return
+                            }
+                            RuleActionKind.Rerun -> {
+                                jumpTo = if (action.stepId.isBlank()) 0 else stepIds.indexOf(action.stepId)
+                                noteRule(script, if (action.stepId.isBlank()) "  ran the script again from the start" else "  went back to step ${jumpTo + 1}")
+                                if (action.stepId.isBlank()) {
+                                    updateStatus("Loading ${script.url}...")
+                                    markDoc(webView)
+                                    ensureOnUrl(webView, script.url, forceReload = true)
+                                    var w = 0L
+                                    while (w < 6000L && docAlive(webView)) { delay(200); w += 200 }
+                                    // an address that only differs after "#" does not load anew by itself
+                                    if (docAlive(webView)) reloadPage(webView) else { waitForPageReady(webView); ensureExecutor(webView); markDoc(webView) }
+                                    typedText.clear(); recentFilled.clear(); filledByBase.clear()
+                                } else {
+                                    typedText.removeAll { it.first >= jumpTo }
+                                }
+                            }
+                        }
+                    }
+                    rulesHere.forEach { watcher.disarm(it.id) }
+                    if (jumpTo >= 0) {
+                        for (other in script.rules) watcher.disarm(other.id)
+                        watcher.arm(rule)   // from here on: only a message that appears anew counts
+                        for (k in jumpTo until script.steps.size) loopPass.remove(script.steps[k].id)
+                        segmentStart = jumpTo
+                        rerunTarget = jumpTo
+                        stepIdx = jumpTo
+                        continue
+                    }
+                }
                 stepIdx = if (loopJumpTo >= 0) loopJumpTo else stepIdx + 1
             }
 
@@ -1550,10 +1680,60 @@ object AutomationEngine {
 
         updateState(AutomationState.COMPLETED)
         updateStatus("Finished $completed / ${config.targetRepeatCount}" +
+            (if (hudRuleLog.isNotEmpty()) " - see the condition log" else "") +
             if (runSkipNotes.isNotEmpty()) " - skipped ${runSkipNotes.size} step(s): " + runSkipNotes.joinToString("; ").take(160) else "")
+        if (script.rules.isNotEmpty()) noteRule(script, "Finished $completed / ${config.targetRepeatCount}")
         removeExecutorScript()
         webView.evaluateJavascript("try { window.__automation_active = false; } catch(_) {}", null)
         onAutomationFinished?.invoke(completed)
+    }
+
+    // ------------------------------------------------------------------ "if ... then" rules
+
+    /** What the rules did in this run, shown on the HUD and kept with the script. */
+    var hudRuleLog by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    private fun noteRule(script: AutomationScript, line: String) {
+        Log.d(TAG, "rule: $line")
+        hudRuleLog = (hudRuleLog + line).takeLast(60)
+        AutomationScriptRepository.saveRunLog(script.id, hudRuleLog)
+    }
+
+    /**
+     * Presses the button or link with this name (a rule's click: it was never recorded). Gives {ok, err, navigated}.
+     */
+    private suspend fun clickByName(webView: WebView, name: String, watchId: String): JSONObject {
+        ensureExecutor(webView)
+        markDoc(webView)
+        val params = JSONObject().put("text", name).put("watch", watchId).put("waitMs", RULE_CLICK_WAIT_MS)
+        val res = safeJsonObject(evaluateJsSuspend(webView, "return await window.__ruleWatch.click($params);", 40_000L))
+        if (!res.optBoolean("ok", false)) return res
+        lastClickAt = System.currentTimeMillis()
+        var navigated = waitAfterClick(webView)
+        if (!navigated) {
+            val host = res.optString("host").ifBlank { null }
+            val chk = execStep(webView, "clickcheck", JSONObject(), host)
+            val nat = chk.optJSONObject("native")
+            if (!chk.optBoolean("ok", false) && nat != null && nativeTap(webView, nat)) {
+                delay(400)
+                navigated = waitAfterClick(webView)
+            }
+        }
+        if (navigated) { markDoc(webView); ensureExecutor(webView) }
+        return res.put("navigated", navigated)
+    }
+
+    private suspend fun reloadPage(webView: WebView) {
+        updateStatus("Refreshing the page...")
+        markDoc(webView)
+        withContext(Dispatchers.Main) { webView.reload() }
+        // wait until the NEW document has replaced the old one, then until it has loaded
+        var w = 0L
+        while (w < 6000L && docAlive(webView)) { delay(200); w += 200 }
+        waitForPageReady(webView)
+        ensureExecutor(webView)
+        markDoc(webView)
     }
 
     private suspend fun runAutomationLoop(config: AutomationConfig, navigateFirstCycle: Boolean) {
@@ -1796,6 +1976,7 @@ object AutomationEngine {
     }
 
     private var lastClickAt = 0L
+    private const val RULE_CLICK_WAIT_MS = 10_000L
 
     /** Nothing is under way after a click: no request running and no element added or removed for half a second. */
     private suspend fun clickSettled(webView: WebView): Boolean {

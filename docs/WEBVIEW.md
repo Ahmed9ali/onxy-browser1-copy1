@@ -287,3 +287,6 @@ To eliminate the 200–400ms main-thread hitch caused by loading `libwebviewchro
 
 ### Recorder status
 The engine prefixes the recorder with `window.__automationHudNotes=true` and polls `__automationRecorderStatus()` for `{ready, note}`; the recording panel draws both.
+
+## Condition watcher in the page
+`automation_condition.js` is appended to the executor's document-start script (`window.__ruleWatch`). It watches only while polled and stops itself after 20 s without a poll. It searches open and kept closed shadow roots and same-origin frames directly; other frames are asked by `postMessage`, and a frame only obeys its parent.

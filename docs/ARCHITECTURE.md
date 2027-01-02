@@ -80,3 +80,10 @@ Technical specification of Onyx Browser's stack, architecture, native engines, W
 - **Browser Coordinators & Controllers (`com.onyx.browser.ui.browser`)**: `TabCoordinator`, `NavigationCoordinator`, `BrowserMenuCoordinator`, `WebChromeCoordinator`, `WebContextMenuCoordinator`, `FileChooserCoordinator`, `PageExportCoordinator`, `ToolbarLayoutController`, `SearchController`, `TabSwipeController` (address-bar swipe to switch tabs), `FindInPageController`, `HomeScreenController`, `PipController`, and `SettingsNavigator`.
 - **Network Interceptors (`com.onyx.browser.web.interceptor`)**: `RealInterceptorChain` executing `HttpsUpgradeInterceptor`, `AuthBypassInterceptor`, `AdBlockRequestInterceptor`, and `PrivacyUrlSanitizer`. `AuthBypassInterceptor` exempts OAuth/captcha traffic: provider-domain requests always, but page-domain and URL-pattern matches only for navigations and same-site requests; Meta ad pixels (`pixel|an|tr.facebook.com`) are never exempt. Brave embed-exception lists (Facebook, X, LinkedIn) are enabled by default in `FilterListManager`.
 - **Domain Preferences (`com.onyx.browser.data.preferences`)**: `BrowserPreferences` paired with `AppearancePreferences`, `ShieldPreferences`, `MediaAndDownloadPreferences`, `SearchPreferences`, and `UpdatePreferences`.
+
+## Automation: "If" conditions
+- `ConditionRule.kt`: rule model, validation, `RuleLedger` (try / time limits, verdicts). Stored in the script's optional `rules` array, so share / import carry it and scripts without rules are unchanged.
+- `ConditionWatchController.kt`: one per run; arms watches before a step, polls every 250 ms, decides after the step.
+- `AutomationEngine.runScriptCycles`: runs the actions; Pause / Resume keeps the ledger and does not repeat a finished step.
+- `assets/automation/automation_condition.js`: finding and clicking in the page.
+- Tests: `tools/automation-tests` (names starting `condition`).

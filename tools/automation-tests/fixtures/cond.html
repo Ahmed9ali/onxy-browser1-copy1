@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px sans-serif} #far{position:absolute;left:-9999px;top:0} .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}</style>
+<div style="display:none">Hidden template: Account locked</div>
+<div style="visibility:hidden">Invisible: Account locked</div>
+<div style="opacity:0"><span>Faded: Account locked</span></div>
+<div style="height:0;overflow:hidden"><p>Collapsed: Account locked</p></div>
+<div id="far">Offscreen: Account locked</div>
+<span class="sr">Reader only: Account locked</span>
+<script>var x = "Script text: Account locked";</script>
+<form onsubmit="return false">
+  <input id="email" placeholder="Email"> <button id="go" type="button">Sign up</button>
+  <p id="err"></p>
+</form>
+<div id="host"></div>
+<div id="later"></div>
+<script>
+  function show(html, ms, goneAfter) { setTimeout(function () { var d = document.createElement("div"); d.innerHTML = html; document.getElementById("later").appendChild(d); if (goneAfter) setTimeout(function () { d.remove(); }, goneAfter); }, ms || 0); }
+  function shadow(html) { var s = document.getElementById("host").attachShadow({ mode: window.closedMode ? "closed" : "open" }); s.innerHTML = html; }
+</script>

@@ -60,6 +60,7 @@ fun ScriptDetailScreen(
     var showOtherGroups by remember(scriptId) { mutableStateOf(false) }
     var humanize by remember(scriptId) { mutableStateOf(originalScript.humanize) }
     var steps by remember(scriptId) { mutableStateOf(originalScript.steps) }
+    var rules by remember(scriptId) { mutableStateOf(originalScript.rules) }
 
     var showAddStepDialog by remember { mutableStateOf(false) }
     var showNameDialog by remember { mutableStateOf(false) }
@@ -474,6 +475,7 @@ fun ScriptDetailScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            ConditionSection(scriptId, steps, rules) { rules = it }
             Spacer(Modifier.height(24.dp))
             DdgPrimaryButton(
                 text = "Save Script",
@@ -485,6 +487,7 @@ fun ScriptDetailScreen(
                         defaultGroupName = "",
                         humanize = humanize,
                         steps = steps,
+                        rules = rules,
                     )
                     AutomationScriptRepository.saveScript(updated)
                     onBack()
